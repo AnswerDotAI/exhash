@@ -232,10 +232,8 @@ test "add works" {
 '''
 
 
-def test_code_outlines(tmp_path):
-    p = tmp_path/'mod.py'
-    p.write_text(PY_SRC)
-    d = open_doc(p)
+def test_code_outlines():
+    d = open_doc(PY_SRC, lang='py')
     assert [f'{n.addr} {n.title}' for n in d.paths()] == [
         '1 top', '2 Big', '2.1 method', '2.1.1 inner', '3 tail']
     big = d.find('Big')
@@ -250,18 +248,15 @@ def test_code_outlines(tmp_path):
     hit = d.search('"doc"')[0]
     assert hit.section is d.find('top') and hit.preview == '"doc"¶    return a + b'
 
-    (tmp_path/'lib.rs').write_text(RS_SRC)
-    r = open_doc(tmp_path/'lib.rs')
+    r = open_doc(RS_SRC, lang='rs')
     assert [n.title for n in r.paths()] == ['free', 'Point', 'impl fmt::Display for Point', 'fmt', 'inner', 'helper']
     assert r.find('helper').addr == '4.1'
     assert r.search('fn free')[0].preview == 'pub fn free(¶    value: i32,¶) -> i32 { value }'
 
-    (tmp_path/'app.js').write_text(JS_SRC)
-    j = open_doc(tmp_path/'app.js')
+    j = open_doc(JS_SRC, lang='js')
     assert [n.title for n in j.paths()] == ['greet', 'shout', 'Runner', 'run']
 
-    (tmp_path/'main.zig').write_text(ZIG_SRC)
-    z = open_doc(tmp_path/'main.zig')
+    z = open_doc(ZIG_SRC, lang='zig')
     assert [n.title for n in z.paths()] == ['add', 'test "add works"']
 
 
@@ -271,17 +266,15 @@ def _nb(cells):
     return json.dumps(dict(nbformat=4, nbformat_minor=5, metadata={}, cells=[mk(*c) for c in cells]))
 
 
-def test_nb_outline(tmp_path):
-    p = tmp_path/'doc.ipynb'
-    p.write_text(_nb([
+def test_nb_outline():
+    d = open_doc(_nb([
         ('aaaa1111', 'markdown', '# Weather\n\nFetch and report.'),
         ('bbbb2222', 'code', 'import httpx'),
         ('cccc3333', 'markdown', '## Fetching'),
         ('dddd4444', 'code', 'def fetch(): pass', {'nbdev': {'export': 'true'}}),
         ('eeee5555', 'markdown', '## Reporting\n\nOne line per field.'),
         ('ffff6666', 'code', 'def report(): pass'),
-    ]))
-    d = open_doc(p)
+    ]), lang='ipynb')
     assert [f'{n.addr} {n.title}' for n in d.paths()] == ['1 Weather', '1.1 Fetching', '1.2 Reporting']
     fetch = d.find('Fetching')
     assert fetch.cell_id == 'cccc3333'
@@ -328,19 +321,18 @@ protocol Speaker {
 '''
 
 
-def test_swift_outline(tmp_path):
-    (tmp_path/'app.swift').write_text(SWIFT_SRC)
-    d = open_doc(tmp_path/'app.swift')
+def test_swift_outline():
+    d = open_doc(SWIFT_SRC, lang='swift')
     assert [f'{n.addr} {n.title}' for n in d.paths()] == [
         '1 greet', '2 Runner', '2.1 run', '3 Point', '4 Speaker', '4.1 speak']
 
 
-def test_base_url(tmp_path):
+def test_base_url():
+    from pathlib import Path
+    from exhash.outline import _parse_md
     raw = '# Pkg\n\n```foo`bar\n\n```\nBase URL: http://bad/\n```\n\nBase URL: https://ex.org/docs\n\n## Mods\n\n- [Core](core.html.md)\n'
     assert open_doc(raw).base == 'https://ex.org/docs/'
-    p = tmp_path/'llms.txt'; p.write_text(raw)
-    d = open_doc(p)
-    assert d.base == 'https://ex.org/docs/' and d.path == p
+    assert _parse_md(raw, base=Path('llms.txt')).base == 'https://ex.org/docs/'
     assert open_doc('# T\n\n## S\n\nBase URL: https://late.example/\n').base is None
 
 
