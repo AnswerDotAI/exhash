@@ -237,7 +237,7 @@ A file prefix is separated from the address with `:`. Escape literal colons in f
 
 ### Notebook cells
 
-`lnhashview_cell(path, cell_id, ...)` returns a normal lnhash view for one cell. `lnhashview_cells(path, *cell_ids, ...)` returns the requested cells in order, using `# cell <id>` headers before each cell's normal `lineno|hash|content` lines. `cell_exhash(path, cell_id, *cmds, sw=4, inplace=True)` edits one cell; pass each command as its own tuple argument. Like `file_exhash` it writes and returns a diff by default, and `inplace=False` previews the `EditResult` without touching the file.
+`lnhashview_cell(path, cell_id, ...)` returns a normal lnhash view for one cell. `lnhashview_cells(path, *cell_ids, ...)` returns the requested cells in order, using `# cell <id>` headers (plus any nbdev metadata directive tag, e.g. `[export]`) before each cell's normal `lineno|hash|content` lines. `cell_exhash(path, cell_id, *cmds, sw=4, inplace=True)` edits one cell; pass each command as its own tuple argument. Like `file_exhash` it writes and returns a diff by default, and `inplace=False` previews the `EditResult` without touching the file.
 
 ### Edit journal
 
@@ -252,7 +252,7 @@ j.stat()   # added, removed and net rows for each file, with their total
 j.diff()   # every recorded hunk in full
 ```
 
-With `count=f`, `stat` counts the number that `f` returns for each hunk's added lines and for its removed lines. `fastws.integrate.code_count` returns the Rust code lines among them, leaving out blanks and comments.
+With `count=f`, `stat` counts the number that `f` returns for each hunk's added lines and for its removed lines.
 
 ### The `%%exhash` cell magic
 
@@ -313,7 +313,7 @@ All diff strings returned by `format_diff`, `file_exhash`, and `cell_exhash` are
 1.6.|56|lq|,78|74| Release [725] Publishing is handled by GitHub Actions in `.github/workflows/ci.yml`…
 ```
 
-The leading token is a verified address: the dotted addr (trailing dot; the root's is `.`) followed by the addresses of the section's first and last lines. `at()` and `view()` need only the first part, such as `1.2.|12|Py|`, and fail if that line's hash is stale. The whole token is a `file_exhash` range for the section. `find(title)`, `search(pat)`, `paths(depth)`, and numeric indexing (`d[1][6]`) traverse the live tree; `links(pat)` lists inline links numbered document-wide, and `open(n)` opens link `n` as a new tree (fetched or read relative to `base`). Previews join lines with `¶` and render links as `[text][n]`, so no URL is ever displayed. A markdown row's preview starts under its heading; a code row has no title, and its preview opens with the def line itself, signature included. `view()` returns a section's rendered text the same way (`.src` is the raw source); `view(*tokens)` returns the live sections at those verified addresses, displayed under `# token` headers when more than one; `nums=`/`lnhashs=` switch any view to stored lines with edit-ready addresses. Notebook section tokens carry the heading cell id, and `view(lnhashs=True)` emits `cellid:lineno|hash|` rows ready for `cell_exhash`.
+The leading token is a verified address: the dotted addr (trailing dot; the root's is `.`) followed by the addresses of the section's first and last lines. `at()` and `view()` need only the first part, such as `1.2.|12|Py|`, and fail if that line's hash is stale. The whole token is a `file_exhash` range for the section. `find(title)`, `search(pat)`, `paths(depth)`, and numeric indexing (`d[1][6]`) traverse the live tree; `links(pat)` lists inline links numbered document-wide, and `open(n)` opens link `n` as a new tree (fetched or read relative to `base`). Previews join lines with `¶` and render links as `[text][n]`, so no URL is ever displayed. A markdown row's preview starts under its heading; a code row has no title, and its preview opens with the def line itself, signature included. `view()` returns a section's rendered text the same way (`.src` is the raw source); `view(*tokens)` returns the live sections at those verified addresses, displayed under `# token` headers when more than one; `nums=`/`lnhashs=` switch any view to stored lines with edit-ready addresses. Notebook section tokens carry the heading cell id, and `view(nums=True)` / `view(lnhashs=True)` emit `# cell <id>` headers (with any nbdev metadata directives as `[export ...]`) above `cellid:lineno|hash|` rows ready for `cell_exhash`.
 
 `search(pat)` returns one hit per matching source line, not one row per section. Each 180-character row shows the containing section's verified token, the matching line's hash address, and a preview starting at that line and continuing across newlines as `¶`, up to the section's end. Section tokens repeat when several lines in the same section match: copy the section token to `view()` to read the whole section, or use the line address to edit the hit. Notebook line addresses include the cell ID. Each hit exposes `.section`, `.address`, and `.preview`; slicing the results preserves their display format.
 

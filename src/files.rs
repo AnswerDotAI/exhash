@@ -147,6 +147,12 @@ pub fn view_cell(path: &str, id: &str, start: Option<usize>, end: Option<usize>)
     let text = cell_text(&nb["cells"][cell_index(&nb, id, &path)?])?;
     Ok(crate::lnhashview(&text.lines().collect::<Vec<_>>(), start, end)?)
 }
+fn cell_header(cell: &Value, fallback_id: &str) -> String {
+    let id = cell["id"].as_str().unwrap_or(fallback_id);
+    let parts: Vec<_> = cell.get("metadata").and_then(|m| m.get("nbdev")).and_then(Value::as_object).into_iter().flat_map(|d| d.iter())
+        .filter_map(|(k, v)| v.as_str().map(|s| if s.is_empty() || s == "true" { k.clone() } else { format!("{k}={s}") })).collect();
+    if parts.is_empty() { format!("# cell {id}") } else { format!("# cell {id} [{}]", parts.join(" ")) }
+}
 pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<usize>) -> Result<Vec<String>> {
     if ids.is_empty() { return Ok(vec![]); }
     let path = normalize_path(path)?;
@@ -154,7 +160,7 @@ pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<
     let mut out = vec![];
     for id in ids {
         let cell = &nb["cells"][cell_index(&nb, id, &path)?];
-        out.push(format!("# cell {}", cell["id"].as_str().unwrap_or(id)));
+        out.push(cell_header(cell, id));
         out.extend(crate::lnhashview(&cell_text(cell)?.lines().collect::<Vec<_>>(), start, end)?);
     }
     Ok(out)

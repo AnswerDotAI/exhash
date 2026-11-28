@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urldefrag, urljoin
 from warnings import warn
 from fastcore.basics import store_attr, humanize, PrettyString
+from fastcore.nbio import dir_tag
 from .exhash import md_scan as _md_scan, code_scan as _code_scan
 from .exhash import lnhash as _lnhash, line_hash as _line_hash
 from . import MAXLEN, _Verbatim
@@ -279,14 +280,31 @@ def _build(text, rows, links=(), base=None, cls=None):
         levels.append(level)
     return root
 
+_BASE_URL_RE = re.compile(r'(?i)^Base URL:\s*(https?://\S+)\s*$')
+
+def _base_url(text):
+    "Declared `Base URL:` in the preamble before the first `## ` heading (outside fences), normalized with a trailing `/`"
+    fence = None
+    for line in text.splitlines():
+        if m := re.match(r'^ {0,3}(`{3,}|~{3,})', line):
+            tok = m.group(1)
+            if fence is None:
+                if not (tok[0] == '`' and '`' in line[m.end():]): fence = tok
+            elif tok[0] == fence[0] and len(tok) >= len(fence) and not line[m.end():].strip(): fence = None
+            continue
+        if fence: continue
+        if re.match(r'^##\s+', line): break
+        if m := _BASE_URL_RE.match(line): return m.group(1).rstrip('/') + '/'
+    return None
+
 def _parse_md(text, rm_fenced=True, base=None):
     "Build a `Section` tree from Markdown using the Rust scan"
     headings,links = _md_scan(text, rm_fenced)
-    return _build(text, headings, links, base)
+    return _build(text, headings, links, _base_url(text) or base)
 
 
 class NbSection(Section):
-    "A notebook section: md-cell headings over cells; `cells` holds `(cell_id, cell_type, source)` rows"
+    "A notebook section: md-cell headings over cells; `cells` holds `(cell_id, cell_type, source, tag)` rows"
     cell_id,cells = '',()
 
     @property
@@ -303,14 +321,15 @@ class NbSection(Section):
             raise ValueError(f'Stale address for section {addr}: expected {self.cell_id}|{_line_hash(head)}| - re-view and copy a fresh token')
 
     def _addressed(self, nums, lnhashs):
-        "Stored cell sources as `cellid:lineno: ` rows, or `cellid:lineno|hash|` when `lnhashs`, ready for `cell_exhash`"
+        "Stored cell sources under `# cell <id>` headers (with metadata directives), as `cellid:lineno: ` or `cellid:lineno|hash|` rows"
         res = []
-        for cid,_,src in self.cells:
+        for cid,_,src,tag in self.cells:
+            res.append(f'# cell {cid} {tag}' if tag else f'# cell {cid}')
             for i,l in enumerate(src.splitlines()): res.append(f'{cid}:{_lnhash(i+1, l)}{l}' if lnhashs else f'{cid}:{i+1}: {l}')
         return '\n'.join(res)
 
     def _line_address(self, lineno):
-        for cid,_,src in self.root.cells:
+        for cid,_,src,_ in self.root.cells:
             lines = src.splitlines() or ['']
             if lineno <= len(lines): return f'{cid}:{_lnhash(lineno, lines[lineno-1])}'
             lineno -= len(lines)
@@ -321,19 +340,19 @@ def _parse_nb(path):
     def _cell_text(c): return c["source"] if isinstance(c["source"], str) else "".join(c["source"])
     path = Path(path).expanduser()
     nb = json.loads(path.read_text())
-    cells = [(c.get('id',''), c['cell_type'], _cell_text(c).rstrip('\n')) for c in nb['cells']]
+    cells = [(c.get('id',''), c['cell_type'], _cell_text(c).rstrip('\n'), dir_tag(c.get('metadata'))) for c in nb['cells']]
     offs,off = [],0
-    for _,_,t in cells:
+    for _,_,t,_ in cells:
         offs.append(off)
         off += len(t.splitlines()) or 1
     total = off
     heads,links = [],[]
-    for (cid,ctype,t),o in zip(cells, offs):
+    for (cid,ctype,t,_),o in zip(cells, offs):
         if ctype != 'markdown': continue
         hs,ls = _md_scan(t, True)
         heads += [(lv, title, o+s) for lv,title,s,_ in hs]
         links += [(len(links)+1+i, txt, url, tail, o+line) for i,(_,txt,url,tail,line) in enumerate(ls)]
-    vtext = '\n'.join('\n'.join(t.splitlines() or ['']) for _,_,t in cells)
+    vtext = '\n'.join('\n'.join(t.splitlines() or ['']) for _,_,t,_ in cells)
     vlines = vtext.split('\n') if cells else []
     rows = []
     for i,(lv,title,start) in enumerate(heads):
@@ -361,7 +380,7 @@ def open_doc(
 
     Listing rows are `token title [size] preview`; code previews start with the definition/signature instead of a title. Newlines display as ¶ and links as `[text][n]`.
 
-    A listing token joins a dotted section address (root `.`, trailing dot otherwise) to the addresses of the section's first and last lines, as in `1.2.|12|Py|,45|HD|`. `at()` and `view()` need only its first part, `1.2.|12|Py|`, and fail if that line's hash is stale. A bare dotted address fails too. The whole token is an exhash range for editing the section. `find(title)` finds a section by title, and `paths(depth)` lists sections down to a depth. Use `links(pat)` to list links and `open(n)` to open one by number. Opened links record `base`; non-Markdown targets become leaves with text in `.src`.
+    A listing token joins a dotted section address (root `.`, trailing dot otherwise) to the addresses of the section's first and last lines, as in `1.2.|12|Py|,45|HD|`. `at()` and `view()` need only its first part, `1.2.|12|Py|`, and fail if that line's hash is stale. A bare dotted address fails too. The whole token is an exhash range for editing the section. `find(title)` finds a section by title, and `paths(depth)` lists sections down to a depth. Use `links(pat)` to list links and `open(n)` to open one by number. Opened links record `base` (overridden by a preamble `Base URL:` line, normalized with a trailing `/`); non-Markdown targets become leaves with text in `.src`.
 
     `view()` renders links as `[text][n]`; `.src` is raw text. `view(*tokens)` puts each section under a `# token` header. `nums=True` or `lnhashs=True` shows stored lines with line numbers or hash addresses. Notebook tokens contain heading cell IDs (`1.2.|ab12cd34|86|`); hashed views use `cellid:lineno|hash|` for cell edits.
 

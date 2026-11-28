@@ -3,8 +3,8 @@ from exhash import lnhash, lnhashview_cell, lnhashview_cells, cell_exhash, file_
 from exhash._cli import exhash_cell_main
 
 def mk_nb(path, cells):
-    "Write a minimal notebook; `cells` is a list of (id, source) with source str or list"
-    cells = [dict(cell_type='code', id=i, metadata={}, execution_count=None, outputs=[], source=s) for i,s in cells]
+    "Write a minimal notebook; `cells` is a list of (id, source[, metadata]) with source str or list"
+    cells = [dict(cell_type='code', id=c[0], metadata=c[2] if len(c)>2 else {}, execution_count=None, outputs=[], source=c[1]) for c in cells]
     nb = dict(nbformat=4, nbformat_minor=5, metadata={}, cells=cells)
     path.write_text(json.dumps(nb))
     return nb
@@ -21,12 +21,18 @@ def test_lnhashview_cell(tmp_path):
 
 def test_lnhashview_cells(tmp_path):
     p = tmp_path/'t.ipynb'
-    mk_nb(p, [('aaaa1111', ['def f():\n', '    return 1']), ('bbbb2222', 'x=1')])
-    lines = lnhashview_cells(p, 'aaaa', 'bbbb')
+    mk_nb(p, [
+        ('aaaa1111', ['def f():\n', '    return 1']),
+        ('bbbb2222', 'x=1', {'nbdev': {'export': 'true'}}),
+        ('cccc3333', 'y=2', {'nbdev': {'export': 'utils', 'eval': 'false'}}),
+    ])
+    lines = lnhashview_cells(p, 'aaaa', 'bbbb', 'cccc')
     assert lines[0] == '# cell aaaa1111'
     assert lines[1].startswith(lnhash(1, 'def f():'))
-    assert lines[3] == '# cell bbbb2222'
+    assert lines[3] == '# cell bbbb2222 [export]'
     assert lines[4].startswith(lnhash(1, 'x=1'))
+    assert lines[5] == '# cell cccc3333 [eval=false export=utils]'
+    assert lines[6].startswith(lnhash(1, 'y=2'))
     assert str(lines) == chr(10).join(lines)
 
 

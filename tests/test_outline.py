@@ -267,8 +267,8 @@ def test_code_outlines(tmp_path):
 
 def _nb(cells):
     import json
-    mk = lambda i,t,s: dict(cell_type=t, id=i, source=s, metadata={}, **({'outputs': [], 'execution_count': None} if t=='code' else {}))
-    return json.dumps(dict(nbformat=4, nbformat_minor=5, metadata={}, cells=[mk(i,t,s) for i,t,s in cells]))
+    mk = lambda i,t,s,m=None: dict(cell_type=t, id=i, source=s, metadata=m or {}, **({'outputs': [], 'execution_count': None} if t=='code' else {}))
+    return json.dumps(dict(nbformat=4, nbformat_minor=5, metadata={}, cells=[mk(*c) for c in cells]))
 
 
 def test_nb_outline(tmp_path):
@@ -277,7 +277,7 @@ def test_nb_outline(tmp_path):
         ('aaaa1111', 'markdown', '# Weather\n\nFetch and report.'),
         ('bbbb2222', 'code', 'import httpx'),
         ('cccc3333', 'markdown', '## Fetching'),
-        ('dddd4444', 'code', 'def fetch(): pass'),
+        ('dddd4444', 'code', 'def fetch(): pass', {'nbdev': {'export': 'true'}}),
         ('eeee5555', 'markdown', '## Reporting\n\nOne line per field.'),
         ('ffff6666', 'code', 'def report(): pass'),
     ]))
@@ -292,8 +292,15 @@ def test_nb_outline(tmp_path):
     with pytest.raises(ValueError, match='listing'): d.at('1.1')
     with pytest.raises(ValueError): d.at('1.1.|cccc3333|7v|')   # stale heading hash
     v = fetch.view(lnhashs=True).splitlines()
-    assert v[0] == f'cccc3333:1|{line_hash("## Fetching")}|## Fetching'
-    assert v[-1].startswith('dddd4444:1|')             # rows are cell-qualified, ready for cell_exhash
+    assert v == [
+        '# cell cccc3333', f'cccc3333:1|{line_hash("## Fetching")}|## Fetching',
+        '# cell dddd4444 [export]', f'dddd4444:1|{line_hash("def fetch(): pass")}|def fetch(): pass',
+    ]
+    assert fetch.view(nums=True).splitlines() == [
+        '# cell cccc3333', 'cccc3333:1: ## Fetching',
+        '# cell dddd4444 [export]', 'dddd4444:1: def fetch(): pass',
+    ]
+    assert '# cell' not in fetch.view() and '[export]' not in fetch.view()
     assert 'def fetch' in fetch.src and d.find('Reporting').preview().startswith('One line per field.')
     hits = d.search('def')
     assert hits[0].section is fetch and hits[0].address == f'dddd4444:{lnhash(1, "def fetch(): pass")}'
@@ -326,6 +333,15 @@ def test_swift_outline(tmp_path):
     d = open_doc(tmp_path/'app.swift')
     assert [f'{n.addr} {n.title}' for n in d.paths()] == [
         '1 greet', '2 Runner', '2.1 run', '3 Point', '4 Speaker', '4.1 speak']
+
+
+def test_base_url(tmp_path):
+    raw = '# Pkg\n\n```foo`bar\n\n```\nBase URL: http://bad/\n```\n\nBase URL: https://ex.org/docs\n\n## Mods\n\n- [Core](core.html.md)\n'
+    assert open_doc(raw).base == 'https://ex.org/docs/'
+    p = tmp_path/'llms.txt'; p.write_text(raw)
+    d = open_doc(p)
+    assert d.base == 'https://ex.org/docs/' and d.path == p
+    assert open_doc('# T\n\n## S\n\nBase URL: https://late.example/\n').base is None
 
 
 @pytest.mark.slow

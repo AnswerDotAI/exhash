@@ -255,7 +255,7 @@ def lnhashview_cell(path:str, cell_id:str, start:int=None, end:int=None) -> "Lnh
 
 @fail_clean(*stdexcs)
 def lnhashview_cells(path:str, *cell_ids:str, start:int=None, end:int=None) -> "LnhashView":
-    'Return grouped lnhash views for explicit notebook cell ids in the ipynb file at ``path`` (expands ``~``). Each group starts with ``# cell <id>``; following lines keep normal ``lineno|hash|content`` format.'
+    'Return grouped lnhash views for explicit notebook cell ids in the ipynb file at ``path`` (expands ``~``). Each group starts with ``# cell <id>`` (followed by any nbdev metadata directive tag, e.g. ``[export]``); following lines keep normal ``lineno|hash|content`` format.'
     return LnhashView(_view_cells(str(path), cell_ids, start, end))
 
 

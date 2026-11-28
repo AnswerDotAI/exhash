@@ -21,24 +21,15 @@ fn pretty_string(py: Python<'_>, s: String) -> PyResult<Py<PyAny>> { Ok(py.impor
 #[derive(Clone)]
 struct EditResultPy {
     /// The resolved target of a result from `edit_files`; None for text, cell and CLI results
-    #[pyo3(get)]
-    path: Option<String>,
-    #[pyo3(get)]
-    cell: Option<String>,
-    #[pyo3(get)]
-    lines: Vec<String>,
-    #[pyo3(get)]
-    hashes: Vec<String>,
-    #[pyo3(get)]
-    modified: Vec<usize>,
-    #[pyo3(get)]
-    deleted: Vec<usize>,
-    #[pyo3(get)]
-    origins: Vec<Option<usize>>,
-    #[pyo3(get)]
-    printed: Vec<usize>,
-    #[pyo3(get)]
-    original_text: String,
+    #[pyo3(get)] path: Option<String>,
+    #[pyo3(get)] cell: Option<String>,
+    #[pyo3(get)] lines: Vec<String>,
+    #[pyo3(get)] hashes: Vec<String>,
+    #[pyo3(get)] modified: Vec<usize>,
+    #[pyo3(get)] deleted: Vec<usize>,
+    #[pyo3(get)] origins: Vec<Option<usize>>,
+    #[pyo3(get)] printed: Vec<usize>,
+    #[pyo3(get)] original_text: String,
 }
 
 impl EditResultPy {
