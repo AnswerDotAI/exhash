@@ -7,7 +7,7 @@ name = "exhash"
 dynamic = ["version"]
 description = "Verified line-addressed file editor using lnhash addresses"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 authors = [{name = "Jeremy Howard", email = "j@fast.ai"}]
 classifiers = [
@@ -24,6 +24,8 @@ dev = ["fastship>=0.0.11", "maturin>=1.0,<2.0", "exhash[test]"]
 Homepage = "https://github.com/AnswerDotAI/exhash"
 Repository = "https://github.com/AnswerDotAI/exhash"
 Issues = "https://github.com/AnswerDotAI/exhash/issues"
+Documentation = "https://AnswerDotAI.github.io/exhash/"
+
 [project.scripts]
 exhash = "exhash._cli:exhash_main"
 lnhashview = "exhash._cli:lnhashview_main"

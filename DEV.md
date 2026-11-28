@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Rust toolchain (stable)
-- Python 3.10+
+- Python 3.11+
 - [maturin](https://github.com/PyO3/maturin): `pip install maturin`
 - [fastship](https://github.com/AnswerDotAI/fastship): installed by `pip install -e '.[dev]'`
 
