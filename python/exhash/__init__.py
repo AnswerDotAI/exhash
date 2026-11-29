@@ -102,7 +102,7 @@ def lnhashview(text:str, start:int=None, end:int=None)->LnhashView:
 
 @fail_clean(*_STDEXCS)
 def lnhashview_file(path:str, start:int=None, end:int=None)->LnhashView:
-    "Return 1-based `lineno|hash|content` lines for file `path` (expands `~`), clamped at EOF."
+    "Return 1-based `lineno|hash|content` lines for file `path` (expands `~`), optionally filtered by `start`..`end` (clamped at EOF)."
     return LnhashView(_view_file(str(path), start, end))
 
 
@@ -228,7 +228,10 @@ class FileEditResult:
         if key in {"lines", "hashes", "original_lines", "printed"}: return getattr(self, key)
         raise KeyError(key)
 
-    def format_diff(self, context:int=1, maxlen:int=None):
+    def format_diff(self,
+        context:int=1, # Unchanged context lines around each hunk
+        maxlen:int=None, # Optional max display width per diff row
+    ):
         "Unified-diff summary for this target."
         return self._result.format_diff(context, maxlen)
 
@@ -256,7 +259,9 @@ class FileSetEditResult:
 
     def _render(self, context=1, trunc=False): return _render_edits([r._result for r in self.files.values()], context, trunc)
 
-    def format_diff(self, context:int=1)->PrettyString:
+    def format_diff(self,
+        context:int=1, # Unchanged context lines around each hunk
+    )->PrettyString:
         "Concatenated unified diffs for every changed target."
         return PrettyString(''.join(str(self.files[p].format_diff(context)) for p in self.changed))
 
@@ -295,8 +300,11 @@ class Journal(_Verbatim, list):
     def __str__(self):
         return '\n'.join(f"{datetime.fromtimestamp(r['time']):%H:%M:%S} {r['author']} {r['path']}{':'+r['cell'] if r['cell'] else ''} +{r['added']} -{r['removed']}" for r in self)
 
-    def stat(self, count=None)->JournalStat:
-        "Added and removed rows for each file, a notebook's cells together, with their net in the display; optional `count` scores each hunk's lines."
+    def stat(
+        self,
+        count=None, # Function of one hunk's added lines, or its removed lines, giving how many to count
+    )->JournalStat:
+        "Added and removed rows for each file, a notebook's cells together, with their net in the display"
         res = JournalStat()
         for r in self:
             a, d = res.get(r['path'], (0, 0))
@@ -325,17 +333,17 @@ class JournalStat(_Verbatim, dict):
 
 
 def line_hash(line:str)->str:
-    "Return a 2-char Base64url hash for `line`."
+    "Return a 2-char Base64url hash for `line` (without trailing newline)."
     return _line_hash(line)
 
 
 def lnhash(lineno:int, line:str)->str:
-    "Return an lnhash address `lineno|hash|` for `line` at 1-based `lineno`."
+    "Return an lnhash address `lineno|hash|` for `line` (without trailing newline) at 1-based `lineno`."
     return _lnhash(lineno, line)
 
 
 def truncate_diff(s:str, max_lines:int=15)->str:
-    "Cap diff rows, sharing each changed block's budget between removals and additions and marking omitted runs in place."
+    "Cap diff rows to `max_lines` (excluding elision markers), sharing each changed block's budget between removals and additions and marking omitted runs in place."
     return _truncate_diff(s, max_lines)
 
 

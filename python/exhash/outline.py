@@ -121,7 +121,9 @@ class Section(_Verbatim, dict):
             yield node
             yield from node._walk()
 
-    def paths(self, depth=None):
+    def paths(self,
+        depth=None, # Deepest address depth to include; None for all
+    ):
         "Outline of every section as address-token rows; each row is the live node"
         ns = self._walk()
         if depth: ns = (n for n in ns if n.addr.count('.') < depth)
