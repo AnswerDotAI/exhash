@@ -95,22 +95,14 @@ def _counted(diff, count):
 """
 
 
-def lnhashview(
-    text:str, # Source text to format
-    start:int=None, # Optional 1-based first line to include
-    end:int=None, # Optional 1-based last line to include (clamped at EOF)
-)->LnhashView:
-    "Return lines formatted as space-padded `lineno|hash|content`."
+def lnhashview(text:str, start:int=None, end:int=None)->LnhashView:
+    "Return 1-based `lineno|hash|content` lines for `text`, optionally filtered by `start`..`end` (clamped at EOF)."
     return LnhashView(_lnhashview(text, start, end))
 
 
 @fail_clean(*_STDEXCS)
-def lnhashview_file(
-    path:str, # File path (expands `~`)
-    start:int=None, # Optional 1-based first line to include
-    end:int=None, # Optional 1-based last line to include (clamped at EOF)
-)->LnhashView:
-    "Return lines formatted as space-padded `lineno|hash|content` for the file at `path`."
+def lnhashview_file(path:str, start:int=None, end:int=None)->LnhashView:
+    "Return 1-based `lineno|hash|content` lines for file `path` (expands `~`), clamped at EOF."
     return LnhashView(_view_file(str(path), start, end))
 
 
@@ -221,9 +213,7 @@ def cell_exhash(
 
 class FileEditResult:
     "Edited state for one file or notebook cell."
-    def __init__(self,
-        result, # Native Rust edit result object
-    ):
+    def __init__(self, result):
         self.path, self.cell = result.path, result.cell
         self.original_lines = list(result.original_lines)
         self.lines = list(result.lines)
@@ -232,18 +222,13 @@ class FileEditResult:
         self._result = result
 
     @property
-    def changed(self)->bool:
-        "True when `lines` differs from `original_lines`."
-        return self.original_lines != self.lines
+    def changed(self)->bool: return self.original_lines != self.lines
 
     def __getitem__(self, key):
         if key in {"lines", "hashes", "original_lines", "printed"}: return getattr(self, key)
         raise KeyError(key)
 
-    def format_diff(self,
-        context:int=1, # Unchanged context lines around each hunk
-        maxlen:int=None, # Optional max display width per diff row
-    ):
+    def format_diff(self, context:int=1, maxlen:int=None):
         "Unified-diff summary for this target."
         return self._result.format_diff(context, maxlen)
 
@@ -261,10 +246,7 @@ class FileEditResult:
 
 class FileSetEditResult:
     "Edited state for a `file_exhash` command set across one or more targets."
-    def __init__(self,
-        files:dict, # Mapping from normalized target path (or `'path:cellid'`) to `FileEditResult`
-        default_path:str, # Normalized default path passed to `file_exhash`
-    ):
+    def __init__(self, files:dict, default_path:str):
         self.files = files
         self.default_path = default_path
         self.changed = [path for path, result in files.items() if result.changed]
@@ -274,9 +256,7 @@ class FileSetEditResult:
 
     def _render(self, context=1, trunc=False): return _render_edits([r._result for r in self.files.values()], context, trunc)
 
-    def format_diff(self,
-        context:int=1, # Unchanged context lines around each hunk
-    )->PrettyString:
+    def format_diff(self, context:int=1)->PrettyString:
         "Concatenated unified diffs for every changed target."
         return PrettyString(''.join(str(self.files[p].format_diff(context)) for p in self.changed))
 
@@ -315,11 +295,8 @@ class Journal(_Verbatim, list):
     def __str__(self):
         return '\n'.join(f"{datetime.fromtimestamp(r['time']):%H:%M:%S} {r['author']} {r['path']}{':'+r['cell'] if r['cell'] else ''} +{r['added']} -{r['removed']}" for r in self)
 
-    def stat(
-        self,
-        count=None, # Function of one hunk's added lines, or its removed lines, giving how many to count
-    )->JournalStat:
-        "Added and removed rows for each file, a notebook's cells together, with their net in the display"
+    def stat(self, count=None)->JournalStat:
+        "Added and removed rows for each file, a notebook's cells together, with their net in the display; optional `count` scores each hunk's lines."
         res = JournalStat()
         for r in self:
             a, d = res.get(r['path'], (0, 0))
@@ -347,25 +324,17 @@ class JournalStat(_Verbatim, dict):
 "## Helpers"
 
 
-def line_hash(
-    line:str, # Single line of text (without trailing newline)
-)->str:
+def line_hash(line:str)->str:
     "Return a 2-char Base64url hash for `line`."
     return _line_hash(line)
 
 
-def lnhash(
-    lineno:int, # 1-based line number
-    line:str, # Line text (without trailing newline)
-)->str:
+def lnhash(lineno:int, line:str)->str:
     "Return an lnhash address `lineno|hash|` for `line` at 1-based `lineno`."
     return _lnhash(lineno, line)
 
 
-def truncate_diff(
-    s:str, # Formatted diff text
-    max_lines:int=15, # Max diff rows to keep, excluding elision markers
-)->str:
+def truncate_diff(s:str, max_lines:int=15)->str:
     "Cap diff rows, sharing each changed block's budget between removals and additions and marking omitted runs in place."
     return _truncate_diff(s, max_lines)
 

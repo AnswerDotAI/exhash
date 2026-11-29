@@ -83,10 +83,7 @@ def open_doc(
 class Section(_Verbatim, dict):
     "One document section: numbered child sections, source span, and a verified address"
     title,addr,show_title = '','',True
-    def __init__(self,
-        src:str="", # Raw source text spanned by this section
-        start_line:int=1, # Document-absolute 1-based start line
-    ):
+    def __init__(self, src:str="", start_line:int=1):
         super().__init__()
         self.src,self.start_line = src,start_line
 
@@ -113,9 +110,7 @@ class Section(_Verbatim, dict):
             res.append(line)
         return '\n'.join(res)
 
-    def preview(self,
-        maxlen:int=MAXLEN, # Max characters for the single-line preview
-    )->str:
+    def preview(self, maxlen:int=MAXLEN)->str:
         "This section's own body before any subsection, one ¶-joined truncated line; the heading line is omitted where the listing row already shows the title"
         head = 1 if self.title and self.show_title else 0
         end = min((c.start_line for c in self.values()), default=self.end_line+1) - self.start_line
@@ -126,17 +121,13 @@ class Section(_Verbatim, dict):
             yield node
             yield from node._walk()
 
-    def paths(self,
-        depth=None, # Deepest address depth to include; None for all
-    ):
+    def paths(self, depth=None):
         "Outline of every section as address-token rows; each row is the live node"
         ns = self._walk()
         if depth: ns = (n for n in ns if n.addr.count('.') < depth)
         return Sections(ns)
 
-    def at(self,
-        token:str, # Verified listing token or `addr.|start_lnhash` prefix
-    )->Section:
+    def at(self, token:str)->Section:
         "The section at a verified address: a listing token, or only its section number and first line address, such as `1.2.|12|Py|` (the root's addr is `.`)"
         addr,_,rest = token.partition('|')
         if not addr.endswith('.') or not rest:
@@ -157,18 +148,14 @@ class Section(_Verbatim, dict):
         if lineno != self.start_line or h != _line_hash(head):
             raise ValueError(f'Stale address for section {addr}: expected {_lnhash(self.start_line, head)}, got {lineno}|{h}| - re-view and copy a fresh token')
 
-    def find(self,
-        title:str, # Exact heading text to match
-    )->Section:
+    def find(self, title:str)->Section:
         "The unique section titled `title`; raises if absent or ambiguous"
         ms = [n for n in self._walk() if n.title == title]
         if len(ms) != 1: raise KeyError(f'Expected one heading named {title!r}, found {len(ms)}: {[n.addr for n in ms]}')
         return ms[0]
 
-    def search(self,
-        pat, # Case-insensitive regex, matched line by line; an invalid regex matches literally
-    ):
-        """Return `SearchHits`, one `SearchHit` per matching source line in source order, not grouped by section.
+    def search(self, pat):
+        """Return `SearchHits` matching case-insensitive regex `pat` (falling back to literal match if invalid), one `SearchHit` per matching source line in source order.
 
         Each hit exposes `section` (the containing live section), `address` (the matching line's verified address), and `preview`. Rows are `section-token line-address preview`, capped at 180 characters. The preview starts at the matching line and continues across newlines as ¶, up to the section's end; links display as `[text][n]`. Matching uses raw source, and multiple regex matches on one line still produce only one hit.
 
@@ -189,19 +176,15 @@ class Section(_Verbatim, dict):
 
     def _line_address(self, lineno): return _lnhash(lineno, self.src.splitlines()[lineno-self.start_line])
 
-    def links(self,
-        pat='', # Case-insensitive regex matched against each link's text, target, and tail
-    ):
-        "This section's `Link` rows, numbered document-wide, filtered by `pat`"
+    def links(self, pat=''):
+        "This section's `Link` rows, numbered document-wide, filtered by case-insensitive regex `pat` over text, target, and tail."
         ls = [l for l in self.root._links if self.start_line <= l.line <= self.end_line]
         if pat:
             r = re.compile(pat, re.IGNORECASE)
             ls = [l for l in ls if r.search(l.txt) or r.search(l.url) or r.search(l.tail)]
         return Links(ls)
 
-    def open(self,
-        n, # A link number, as shown by `links`
-    ):
+    def open(self, n):
         "The document behind link `n`: fetched or read, parsed, with `base` recorded"
         ls = self.root._links
         if not 1 <= n <= len(ls): raise IndexError(f'Link {n} is not in 1..{len(ls)}')
@@ -251,10 +234,7 @@ class Section(_Verbatim, dict):
 
 class Sections(_Verbatim, list):
     "Sections listed as fixed-width `token title [size] preview` rows; each row is the live node. Code rows show the def line instead of a title"
-    def __init__(self,
-        items:list=None, # Initial `Section` nodes
-        width:int=MAXLEN, # Max display width per listing row
-    ):
+    def __init__(self, items:list=None, width:int=MAXLEN):
         super().__init__(items or [])
         self.width = width
     def __getitem__(self, k):
@@ -269,11 +249,7 @@ class Sections(_Verbatim, list):
 
 class SearchHit:
     "One matching source line: its containing `section`, verified line `address`, and ¶-joined continuation `preview`"
-    def __init__(self,
-        section:Section, # Containing section node
-        address:str, # Verified line address (`lineno|hash|` or `cellid:lineno|hash|`)
-        preview:str, # Single-line ¶-joined preview starting at the matching line
-    ): store_attr()
+    def __init__(self, section:Section, address:str, preview:str): store_attr()
     def __repr__(self): return _row(f'{self.section.token} {self.address}', self.preview)
 
 

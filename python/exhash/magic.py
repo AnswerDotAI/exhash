@@ -13,10 +13,7 @@ __all__ = ["exhash_magic", "load_ipython_extension"]
 
 
 @fail_clean(*_STDEXCS)
-def exhash_magic(
-    line:str, # Magic header: `<path> [<cell_id>] <address> <a|i|c>`
-    cell:str, # Verbatim payload lines for the command
-):
+def exhash_magic(line:str, cell:str):
     r"""Apply one `exhash` `a`, `i`, or `c` command with the cell body as its payload.
 
     Usage: `%%exhash <path> [<cell_id>] <address> <a|i|c>`.
