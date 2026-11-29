@@ -1,4 +1,16 @@
-"Hierarchical document outlines: `Section` trees with verified `addr.|lnhash` addresses, links by number, and `open_doc`."
+r"""Hierarchical document outlines: `Section` trees with verified `addr.|lnhash` addresses, links by number, and `open_doc`.
+
+`open_doc` parses Markdown files, source code files (via tree-sitter), notebooks, URLs, or raw text into a `Section` tree. Each section carries a verified address token (`addr.|start_lnhash,end_lnhash`) accepted by both `view` and `file_exhash`. Invalid or stale tokens raise `ValueError`, missing or ambiguous `find` headings raise `KeyError`, and out-of-range link numbers raise `IndexError`.
+
+```{python}
+d = open_doc("# Intro\n\nHello\n\n## Next\n\nWorld\n")
+assert d.find("Next").title == "Next"
+```
+"""
+# - order: 2
+# - title: Document outlines
+
+from __future__ import annotations
 
 import json, re
 from collections import Counter
@@ -12,7 +24,7 @@ from .exhash import md_scan as _md_scan, code_scan as _code_scan
 from .exhash import lnhash as _lnhash, line_hash as _line_hash
 from . import MAXLEN, _Verbatim
 
-__all__ = ['Link', 'Links', 'Section', 'Sections', 'SearchHit', 'SearchHits', 'open_doc']
+__all__ = ['open_doc', 'Section', 'Sections', 'SearchHit', 'SearchHits', 'Link', 'Links']
 
 
 def _preview(text, maxlen=MAXLEN):
@@ -27,56 +39,54 @@ def _row(prefix, preview, width=MAXLEN):
     return f'{prefix} {preview}' if preview else prefix
 
 
-class Link:
-    "One inline link, numbered in document reading order"
-    def __init__(self,
-        n,    # 1-based number, in document reading order
-        txt,  # The link text
-        url,  # The link target (never shown by `__repr__`; the number stands for it)
-        tail, # The rest of the link's line, as context - an llms.txt entry's description
-        line, # Document-absolute 1-based line number
-    ): store_attr()
-    def __repr__(self): return f'[{self.n}] {self.txt}' + (f': {self.tail}' if self.tail else '')
+def open_doc(
+    src:str|Path|dict=None, # `Path`: a file to read (expands `~`); `https?://` str: a URL to fetch; any other str (or notebook dict): the text itself
+    rm_fenced=True, # Ignore headings inside fenced code blocks?
+    fname:str=None, # File name to open (expands `~`), as an alternative to passing a `Path` as `src`
+    lang:str=None, # Optional file extension or language for in-memory text (e.g. `'py'`, `'rs'`, `'js'`, `'zig'`, `'swift'`, `'ipynb'`)
+):
+    """Open a file, URL, or text as a `Section` tree for hierarchical reading and verified edit addresses.
 
+    Always open a file with `open_doc` before you read or search it, and always first display the result bare to see its outline: the bare object as the cell's last expression, with no `paths()`, slicing or `print`. Then read the sections you need with one `view` call, passing the section number and first line address that start each listing row, as in `d.view('1.2.|12|Py|', '1.4.|30|Xk|')`. Index into a large section, as in `d[1][3]`, to see its own outline. `d.search(pat)` finds a pattern within the file and gives the section token of each hit. Use `rg` for searches across files.
 
-class Links(_Verbatim, list):
-    "A list of `Link` rows, displayed one per line"
-    def __repr__(self): return '\n'.join(map(repr, self))
+    Pass a file with `fname=` or a `Path` as `src` (retained for `refresh()` and edits), a URL as an `https?://` string, or held text as any other string (with optional `lang=` for code or notebooks). Trees use Markdown headings, tree-sitter definitions for code files (py/js/ts/tsx/rs/zig/swift), or notebook heading cells.
 
+    Listing rows are `token title [size] preview`; code previews start with the definition/signature instead of a title. Newlines display as ¶ and links as `[text][n]`.
 
-class Sections(_Verbatim, list):
-    "Sections listed as fixed-width `token title [size] preview` rows; each row is the live node. Code rows show the def line instead of a title"
-    def __init__(self, items=None, width=MAXLEN):
-        super().__init__(items or [])
-        self.width = width
-    def __getitem__(self, k):
-        if isinstance(k, slice): return Sections(list.__getitem__(self, k), self.width)
-        return list.__getitem__(self, k)
-    def _row(self, n):
-        parts = [n.token, n.title if n.show_title else '', f'[{humanize(len(n.src))}]']
-        pre = ' '.join(x for x in parts if x)
-        return _row(pre, n.preview(self.width), self.width)
-    def __repr__(self): return '\n'.join(self._row(n) for n in self)
+    A listing token joins a dotted section address (root `.`, trailing dot otherwise) to the addresses of the section's first and last lines, as in `1.2.|12|Py|,45|HD|`. `at()` and `view()` need only its first part, `1.2.|12|Py|`, and fail if that line's hash is stale. A bare dotted address fails too. The whole token is an exhash range for editing the section. `find(title)` finds a section by title, and `paths(depth)` lists sections down to a depth. Use `links(pat)` to list links and `open(n)` to open one by number. Opened links record `base` (overridden by a preamble `Base URL:` line, normalized with a trailing `/`); non-Markdown targets become leaves with text in `.src`.
 
+    `view()` renders links as `[text][n]`; `.src` is raw text. `view(*tokens)` puts each section under a `# token` header. `nums=True` or `lnhashs=True` shows stored lines with line numbers or hash addresses. Notebook tokens contain heading cell IDs (`1.2.|ab12cd34|86|`); hashed views use `cellid:lineno|hash|` for cell edits.
 
-class SearchHit:
-    "One matching source line: its containing `section`, verified line `address`, and ¶-joined continuation `preview`"
-    def __init__(self, section, address, preview): store_attr()
-    def __repr__(self): return _row(f'{self.section.token} {self.address}', self.preview)
-
-
-class SearchHits(_Verbatim, list):
-    "Search hits in source order, displayed as `section-token line-address preview` rows within 180 characters"
-    def __getitem__(self, k):
-        res = list.__getitem__(self, k)
-        return SearchHits(res) if isinstance(k, slice) else res
-    def __repr__(self): return '\n'.join(map(repr, self))
+    For llms.txt: `toc = open_doc(url)` → `toc.links(topic)` → `page = toc.open(n)` → display `page`. Read `page.view()` when small; otherwise use `page.search(topic)` and `page.view(*tokens)`.
+    """
+    if fname: src = Path(fname)
+    if isinstance(src, Path):
+        path = src.expanduser()
+        if path.suffix == '.ipynb': return _parse_nb(path)
+        lg = _resolve_lang(path.suffix)
+        text = path.read_text()
+        if text.startswith('# AUTOGENERATED!'):
+            warn('WARNING, auto-generated incomplete artifact viewed; view the ipynb instead', stacklevel=2)
+        res = _build(text, _code_scan(text, lg), cls=_CodeSection) if lg else _parse_md(text, rm_fenced, base=path)
+        res.path = path
+        return res
+    if isinstance(src, str) and re.match(r'https?://', src):
+        import httpx
+        r = httpx.get(src, follow_redirects=True)
+        r.raise_for_status()
+        return _parse_md(r.text, rm_fenced, base=src)
+    if isinstance(src, dict) or (lang and lang.lstrip('.').lower() == 'ipynb'): return _parse_nb(src)
+    if lang and (lg := _resolve_lang(lang)): return _build(src, _code_scan(src, lg), cls=_CodeSection)
+    return _parse_md(src, rm_fenced)
 
 
 class Section(_Verbatim, dict):
     "One document section: numbered child sections, source span, and a verified address"
     title,addr,show_title = '','',True
-    def __init__(self, src='', start_line=1):
+    def __init__(self,
+        src:str="", # Raw source text spanned by this section
+        start_line:int=1, # Document-absolute 1-based start line
+    ):
         super().__init__()
         self.src,self.start_line = src,start_line
 
@@ -103,7 +113,9 @@ class Section(_Verbatim, dict):
             res.append(line)
         return '\n'.join(res)
 
-    def preview(self, maxlen=MAXLEN):
+    def preview(self,
+        maxlen:int=MAXLEN, # Max characters for the single-line preview
+    )->str:
         "This section's own body before any subsection, one ¶-joined truncated line; the heading line is omitted where the listing row already shows the title"
         head = 1 if self.title and self.show_title else 0
         end = min((c.start_line for c in self.values()), default=self.end_line+1) - self.start_line
@@ -122,7 +134,9 @@ class Section(_Verbatim, dict):
         if depth: ns = (n for n in ns if n.addr.count('.') < depth)
         return Sections(ns)
 
-    def at(self, token):
+    def at(self,
+        token:str, # Verified listing token or `addr.|start_lnhash` prefix
+    )->Section:
         "The section at a verified address: a listing token, or only its section number and first line address, such as `1.2.|12|Py|` (the root's addr is `.`)"
         addr,_,rest = token.partition('|')
         if not addr.endswith('.') or not rest:
@@ -143,7 +157,9 @@ class Section(_Verbatim, dict):
         if lineno != self.start_line or h != _line_hash(head):
             raise ValueError(f'Stale address for section {addr}: expected {_lnhash(self.start_line, head)}, got {lineno}|{h}| - re-view and copy a fresh token')
 
-    def find(self, title):
+    def find(self,
+        title:str, # Exact heading text to match
+    )->Section:
         "The unique section titled `title`; raises if absent or ambiguous"
         ms = [n for n in self._walk() if n.title == title]
         if len(ms) != 1: raise KeyError(f'Expected one heading named {title!r}, found {len(ms)}: {[n.addr for n in ms]}')
@@ -154,14 +170,9 @@ class Section(_Verbatim, dict):
     ):
         """Return `SearchHits`, one `SearchHit` per matching source line in source order, not grouped by section.
 
-        Each hit exposes `section` (the containing live section), `address` (the matching line's verified address),
-        and `preview`. Rows are `section-token line-address preview`, capped at 180 characters. The preview starts
-        at the matching line and continues across newlines as ¶, up to the section's end; links display as `[text][n]`.
-        Matching uses raw source, and multiple regex matches on one line still produce only one hit.
+        Each hit exposes `section` (the containing live section), `address` (the matching line's verified address), and `preview`. Rows are `section-token line-address preview`, capped at 180 characters. The preview starts at the matching line and continues across newlines as ¶, up to the section's end; links display as `[text][n]`. Matching uses raw source, and multiple regex matches on one line still produce only one hit.
 
-        Section tokens repeat for hits in the same section: copy the token to `view()` to read that section,
-        or use the line address to edit the hit. Notebook line addresses are `cellid:lineno|hash|`.
-        Slicing the results preserves their display format.
+        Section tokens repeat for hits in the same section: copy the token to `view()` to read that section, or use the line address to edit the hit. Notebook line addresses are `cellid:lineno|hash|`. Slicing the results preserves their display format.
         """
         try: r = re.compile(pat, re.IGNORECASE)
         except re.error: r = re.compile(re.escape(pat), re.IGNORECASE)
@@ -176,8 +187,7 @@ class Section(_Verbatim, dict):
             hits.append(SearchHit(own, own._line_address(ln), preview))
         return hits
 
-    def _line_address(self, lineno):
-        return _lnhash(lineno, self.src.splitlines()[lineno-self.start_line])
+    def _line_address(self, lineno): return _lnhash(lineno, self.src.splitlines()[lineno-self.start_line])
 
     def links(self,
         pat='', # Case-insensitive regex matched against each link's text, target, and tail
@@ -214,7 +224,7 @@ class Section(_Verbatim, dict):
         lnhashs=False # Prefix `lineno|hash|` exhash addresses instead (`cellid:lineno|hash|` in notebooks); wins over `nums`
     ):
         "Rendered text, links as `[text][n]`; `nums`/`lnhashs` instead show stored lines with edit-ready addresses; `tokens` views those sections, each under a `# token` header when more than one"
-        if tokens: return SectionViews([self.at(t) for t in tokens], tokens, nums, lnhashs)
+        if tokens: return _SectionViews([self.at(t) for t in tokens], tokens, nums, lnhashs)
         if nums or lnhashs: return PrettyString(self._addressed(nums, lnhashs))
         return PrettyString(self.text)
 
@@ -236,12 +246,67 @@ class Section(_Verbatim, dict):
         return repr(Sections([self, *(n for n in nodes if seg(n.addr)-base <= depth)]))
 
 
-class CodeSection(Section):
+
+"## Result types"
+
+class Sections(_Verbatim, list):
+    "Sections listed as fixed-width `token title [size] preview` rows; each row is the live node. Code rows show the def line instead of a title"
+    def __init__(self,
+        items:list=None, # Initial `Section` nodes
+        width:int=MAXLEN, # Max display width per listing row
+    ):
+        super().__init__(items or [])
+        self.width = width
+    def __getitem__(self, k):
+        if isinstance(k, slice): return Sections(list.__getitem__(self, k), self.width)
+        return list.__getitem__(self, k)
+    def _row(self, n):
+        parts = [n.token, n.title if n.show_title else '', f'[{humanize(len(n.src))}]']
+        pre = ' '.join(x for x in parts if x)
+        return _row(pre, n.preview(self.width), self.width)
+    def __repr__(self): return '\n'.join(self._row(n) for n in self)
+
+
+class SearchHit:
+    "One matching source line: its containing `section`, verified line `address`, and ¶-joined continuation `preview`"
+    def __init__(self,
+        section:Section, # Containing section node
+        address:str, # Verified line address (`lineno|hash|` or `cellid:lineno|hash|`)
+        preview:str, # Single-line ¶-joined preview starting at the matching line
+    ): store_attr()
+    def __repr__(self): return _row(f'{self.section.token} {self.address}', self.preview)
+
+
+class SearchHits(_Verbatim, list):
+    "Search hits in source order, displayed as `section-token line-address preview` rows within 180 characters"
+    def __getitem__(self, k):
+        res = list.__getitem__(self, k)
+        return SearchHits(res) if isinstance(k, slice) else res
+    def __repr__(self): return '\n'.join(map(repr, self))
+
+class Link:
+    "One inline link, numbered in document reading order"
+    def __init__(self,
+        n,    # 1-based number, in document reading order
+        txt,  # The link text
+        url,  # The link target (never shown by `__repr__`; the number stands for it)
+        tail, # The rest of the link's line, as context - an llms.txt entry's description
+        line, # Document-absolute 1-based line number
+    ): store_attr()
+    def __repr__(self): return f'[{self.n}] {self.txt}' + (f': {self.tail}' if self.tail else '')
+
+
+class Links(_Verbatim, list):
+    "A list of `Link` rows, displayed one per line"
+    def __repr__(self): return '\n'.join(map(repr, self))
+
+
+class _CodeSection(Section):
     "A code definition: its first line is the signature, so previews keep it and listing rows show it in place of a title"
     show_title = False
 
 
-class SectionViews(_Verbatim, list):
+class _SectionViews(_Verbatim, list):
     "Live sections from `view(*tokens)`, displayed as each section's view, under `# token` headers when more than one"
     def __init__(self, secs, tokens, nums=False, lnhashs=False):
         super().__init__(secs)
@@ -298,7 +363,7 @@ def _parse_md(text, rm_fenced=True, base=None):
     return _build(text, headings, links, _base_url(text) or base)
 
 
-class NbSection(Section):
+class _NbSection(Section):
     "A notebook section: md-cell headings over cells; `cells` holds `(cell_id, cell_type, source, tag)` rows"
     cell_id,cells = '',()
 
@@ -331,7 +396,7 @@ class NbSection(Section):
 
 
 def _parse_nb(src, base=None):
-    "Build an `NbSection` tree from an ipynb path, JSON string, or notebook dict: md-cell headings over cells"
+    "Build an `_NbSection` tree from an ipynb path, JSON string, or notebook dict: md-cell headings over cells"
     def _cell_text(c): return c["source"] if isinstance(c["source"], str) else "".join(c["source"])
     path = src.expanduser() if isinstance(src, Path) else None
     nb = json.loads(path.read_text()) if path else (json.loads(src) if isinstance(src, str) else src)
@@ -354,7 +419,7 @@ def _parse_nb(src, base=None):
         end = next((s for l,_,s in heads[i+1:] if l <= lv), total + 1) - 1
         while end > start and not vlines[end-1].strip(): end -= 1
         rows.append((lv, title, start, end))
-    root = _build(vtext, rows, links, base=path if base is None else base, cls=NbSection)
+    root = _build(vtext, rows, links, base=path if base is None else base, cls=_NbSection)
     if path: root.path = path
     for node in [root, *root._walk()]:
         node.cells = [c for c,o in zip(cells, offs) if o < node.end_line and o + (len(c[2].splitlines()) or 1) >= node.start_line]
@@ -365,43 +430,3 @@ def _parse_nb(src, base=None):
 def _resolve_lang(ext):
     k = ext.lstrip('.').lower()
     return _LANGS.get(k, k if k in _LANGS.values() else None)
-
-def open_doc(
-    src:str|Path|dict=None, # `Path`: a file to read (expands `~`); `https?://` str: a URL to fetch; any other str (or notebook dict): the text itself
-    rm_fenced=True, # Ignore headings inside fenced code blocks?
-    fname:str=None, # File name to open (expands `~`), as an alternative to passing a `Path` as `src`
-    lang:str=None, # Optional file extension or language for in-memory text (e.g. `'py'`, `'rs'`, `'js'`, `'zig'`, `'swift'`, `'ipynb'`)
-):
-    """Open a file, URL, or text as a `Section` tree for hierarchical reading and verified edit addresses.
-
-    Always open a file with `open_doc` before you read or search it, and always first display the result bare to see its outline: the bare object as the cell's last expression, with no `paths()`, slicing or `print`. Then read the sections you need with one `view` call, passing the section number and first line address that start each listing row, as in `d.view('1.2.|12|Py|', '1.4.|30|Xk|')`. Index into a large section, as in `d[1][3]`, to see its own outline. `d.search(pat)` finds a pattern within the file and gives the section token of each hit. Use `rg` for searches across files.
-
-    Pass a file with `fname=` or a `Path` as `src` (retained for `refresh()` and edits), a URL as an `https?://` string, or held text as any other string (with optional `lang=` for code or notebooks). Trees use Markdown headings, tree-sitter definitions for code files (py/js/ts/tsx/rs/zig/swift), or notebook heading cells.
-
-    Listing rows are `token title [size] preview`; code previews start with the definition/signature instead of a title. Newlines display as ¶ and links as `[text][n]`.
-
-    A listing token joins a dotted section address (root `.`, trailing dot otherwise) to the addresses of the section's first and last lines, as in `1.2.|12|Py|,45|HD|`. `at()` and `view()` need only its first part, `1.2.|12|Py|`, and fail if that line's hash is stale. A bare dotted address fails too. The whole token is an exhash range for editing the section. `find(title)` finds a section by title, and `paths(depth)` lists sections down to a depth. Use `links(pat)` to list links and `open(n)` to open one by number. Opened links record `base` (overridden by a preamble `Base URL:` line, normalized with a trailing `/`); non-Markdown targets become leaves with text in `.src`.
-
-    `view()` renders links as `[text][n]`; `.src` is raw text. `view(*tokens)` puts each section under a `# token` header. `nums=True` or `lnhashs=True` shows stored lines with line numbers or hash addresses. Notebook tokens contain heading cell IDs (`1.2.|ab12cd34|86|`); hashed views use `cellid:lineno|hash|` for cell edits.
-
-    For llms.txt: `toc = open_doc(url)` → `toc.links(topic)` → `page = toc.open(n)` → display `page`. Read `page.view()` when small; otherwise use `page.search(topic)` and `page.view(*tokens)`.
-    """
-    if fname: src = Path(fname)
-    if isinstance(src, Path):
-        path = src.expanduser()
-        if path.suffix == '.ipynb': return _parse_nb(path)
-        lg = _resolve_lang(path.suffix)
-        text = path.read_text()
-        if text.startswith('# AUTOGENERATED!'):
-            warn('WARNING, auto-generated incomplete artifact viewed; view the ipynb instead', stacklevel=2)
-        res = _build(text, _code_scan(text, lg), cls=CodeSection) if lg else _parse_md(text, rm_fenced, base=path)
-        res.path = path
-        return res
-    if isinstance(src, str) and re.match(r'https?://', src):
-        import httpx
-        r = httpx.get(src, follow_redirects=True)
-        r.raise_for_status()
-        return _parse_md(r.text, rm_fenced, base=src)
-    if isinstance(src, dict) or (lang and lang.lstrip('.').lower() == 'ipynb'): return _parse_nb(src)
-    if lang and (lg := _resolve_lang(lang)): return _build(src, _code_scan(src, lg), cls=CodeSection)
-    return _parse_md(src, rm_fenced)

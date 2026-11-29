@@ -36,6 +36,9 @@ exhash-open = "exhash._cli:open_doc_main"
 [project.entry-points.pyskills]
 exhash = "exhash.skill"
 
+[project.entry-points.nbdev]
+exhash = "exhash._modidx:d"
+
 [project.entry-points.fastaudit_safe_native]
 exhash = "exhash"
 
