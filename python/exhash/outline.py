@@ -7,6 +7,7 @@ from urllib.parse import urldefrag, urljoin
 from warnings import warn
 from fastcore.basics import store_attr, humanize, PrettyString
 from fastcore.nbio import dir_tag
+from fastcore.xtras import md_blocks
 from .exhash import md_scan as _md_scan, code_scan as _code_scan
 from .exhash import lnhash as _lnhash, line_hash as _line_hash
 from . import MAXLEN, _Verbatim
@@ -284,17 +285,11 @@ _BASE_URL_RE = re.compile(r'(?i)^Base URL:\s*(https?://\S+)\s*$')
 
 def _base_url(text):
     "Declared `Base URL:` in the preamble before the first `## ` heading (outside fences), normalized with a trailing `/`"
-    fence = None
-    for line in text.splitlines():
-        if m := re.match(r'^ {0,3}(`{3,}|~{3,})', line):
-            tok = m.group(1)
-            if fence is None:
-                if not (tok[0] == '`' and '`' in line[m.end():]): fence = tok
-            elif tok[0] == fence[0] and len(tok) >= len(fence) and not line[m.end():].strip(): fence = None
-            continue
-        if fence: continue
-        if re.match(r'^##\s+', line): break
-        if m := _BASE_URL_RE.match(line): return m.group(1).rstrip('/') + '/'
+    for blk in md_blocks(text):
+        if blk.kind == 'fence': continue
+        for line in blk.lines:
+            if re.match(r'^##\s+', line): return None
+            if m := _BASE_URL_RE.match(line): return m.group(1).rstrip('/') + '/'
     return None
 
 def _parse_md(text, rm_fenced=True, base=None):
