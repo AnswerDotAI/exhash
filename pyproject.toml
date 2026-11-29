@@ -48,6 +48,7 @@ module-name = "exhash.exhash"
 cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "py/Cargo.toml" }]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 markers = ["slow: live-network tests, run explicitly with -m slow"]
 addopts = "-m 'not slow'"
 
