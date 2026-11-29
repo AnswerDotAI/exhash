@@ -1,5 +1,4 @@
-//! File and notebook orchestration, independent of Python. All commands are
-//! validated/applied in memory before any writes; this is not a multi-file transaction.
+//! File and notebook orchestration, independent of Python. All commands are validated/applied in memory before any writes; this is not a multi-file transaction.
 use crate::commands::buffer_command_from_fields;
 use crate::{BufferCommand, Command, CommandField, EditError, EditResult, edit_buffers_with_sw, edit_text_with_sw};
 use io::ErrorKind;
@@ -22,8 +21,7 @@ impl From<serde_json::Error> for FileError { fn from(e: serde_json::Error) -> Se
 type Result<T> = std::result::Result<T, FileError>;
 fn invalid(message: impl Into<String>) -> FileError { EditError::new(message).into() }
 
-/// Expand a current-user home prefix and normalize redundant separators/dots,
-/// without resolving symlinks or making a relative path absolute.
+/// Expand a current-user home prefix and normalize redundant separators/dots, without resolving symlinks or making a relative path absolute.
 pub fn normalize_path(path: &str) -> Result<String> {
     let expanded = if path == "~" || path.starts_with("~/") {
         let home = env::var("HOME").map_err(|_| invalid("cannot expand ~: HOME is not set"))?;
@@ -41,8 +39,7 @@ fn unexpanded(path: &str) -> String {
 }
 fn missing(message: String) -> FileError { io::Error::new(ErrorKind::NotFound, message).into() }
 
-/// A file or notebook cell that commands edit. Results report `path`, the file as the caller spelled it. Targets compare
-/// by `file`, the file itself (`identity`), so two spellings of one file edit one buffer.
+/// A file or notebook cell that commands edit. Results report `path`, the file as the caller spelled it. Targets compare by `file`, the file itself (`identity`), so two spellings of one file edit one buffer.
 #[derive(Clone, Debug)]
 struct Target { path: String, cell: Option<String>, file: PathBuf }
 impl PartialEq for Target { fn eq(&self, other: &Self) -> bool { self.file == other.file && self.cell == other.cell } }
@@ -231,8 +228,7 @@ impl Files {
     }
 }
 
-/// Apply structured file-aware commands, optionally writing changed files/cells.
-/// Cell ID prefixes are resolved once; each notebook is read/written only once.
+/// Apply structured file-aware commands, optionally writing changed files/cells. Cell ID prefixes are resolved once; each notebook is read/written only once.
 pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace: bool) -> Result<Vec<FileEdit>> {
     let default = Target::new(normalize_path(path)?, None);
     let mut files = Files::default();
@@ -312,11 +308,7 @@ pub(crate) fn write_file(path: &str, content: &[u8]) -> io::Result<()> {
     fs::write(path, content)
 }
 
-/// Append a record of each changed target in `edits` to the edit journal, where `EXHASH_JOURNAL` names a directory.
-/// Each author, named by `EXHASH_AUTHOR` (default `unknown`), appends to its own `<author>.jsonl` there, one JSON line
-/// per target. Concurrent writers never share a file. A record holds `time` in seconds since the epoch, `author`, the
-/// absolute `path`, the `cell` id or null, the `added` and `removed` diff rows, and the full `diff` with no context
-/// lines. Callers record before they write. A journal that can't be written stops the edit.
+/// Append a record of each changed target in `edits` to the edit journal, where `EXHASH_JOURNAL` names a directory. Each author, named by `EXHASH_AUTHOR` (default `unknown`), appends to its own `<author>.jsonl` there, one JSON line per target. Concurrent writers never share a file. A record holds `time` in seconds since the epoch, `author`, the absolute `path`, the `cell` id or null, the `added` and `removed` diff rows, and the full `diff` with no context lines. Callers record before they write. A journal that can't be written stops the edit.
 fn journal<'a>(edits: impl IntoIterator<Item = &'a FileEdit>) -> io::Result<()> {
     let Some(dir) = env::var_os("EXHASH_JOURNAL").filter(|d| !d.is_empty()) else { return Ok(()) };
     let author = env::var("EXHASH_AUTHOR").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| "unknown".into());

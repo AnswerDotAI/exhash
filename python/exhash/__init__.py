@@ -81,27 +81,15 @@ def _normalize_cmds(cmds): return [_normalize_cmd(cmd) for cmd in cmds]
 
 @fail_clean(ValueError)
 def exhash(text:str, cmds:list[tuple], sw:int=4):
-    """Verified line-addressed editor. Apply commands to `text`, return an EditResult.
-    Python commands are tuple specs; raw command strings are rejected. Use
-    ``lnhashview(text)`` or ``lnhash(lineno, line)`` to get hash-verified
-    address strings. Each command's hashes are checked immediately before it runs.
-    A single-line address can match the line's current hash or its call-start hash,
-    allowing commands to stack on one line.
+    """Verified line-addressed editor. Apply commands to `text`, return an EditResult. Python commands are tuple specs; raw command strings are rejected. Use ``lnhashview(text)`` or ``lnhash(lineno, line)`` to get hash-verified address strings. Each command's hashes are checked immediately before it runs. A single-line address can match the line's current hash or its call-start hash, allowing commands to stack on one line.
 
-    Addresses, command tuples, and payload rules: the ``exhash.skill`` module
-    docstring is the full reference. Engine details beyond it:
+    Addresses, command tuples, and payload rules: the ``exhash.skill`` module docstring is the full reference. Engine details beyond it:
 
-    - ``s`` fails if the pattern matches nothing in the addressed range
-      (substitutes inside ``g`` subcommands stay lenient).
-    - ``s`` also fails if the replacement references a capture group the pattern
-      does not define (unknown references would otherwise silently substitute the
-      empty string); a literal ``$`` is written ``$$``.
+    - ``s`` fails if the pattern matches nothing in the addressed range (substitutes inside ``g`` subcommands stay lenient).
+    - ``s`` also fails if the replacement references a capture group the pattern does not define (unknown references would otherwise silently substitute the empty string); a literal ``$`` is written ``$$``.
     - ``sw`` controls shift width for ``<`` and ``>`` and defaults to 4.
-    - In-place edits record each changed line's call-start hash. Structural edits
-      drop records at and below their topmost affected line; range addresses never
-      use the recorded-hash fallback.
-    - Do not use ``.`` terminators: a final ``.`` line is inserted literally,
-      and exhash emits a warning.
+    - In-place edits record each changed line's call-start hash. Structural edits drop records at and below their topmost affected line; range addresses never use the recorded-hash fallback.
+    - Do not use ``.`` terminators: a final ``.`` line is inserted literally, and exhash emits a warning.
 
     Returns an EditResult with attributes (also accessible as dict keys):
       lines     list of output lines
@@ -111,20 +99,8 @@ def exhash(text:str, cmds:list[tuple], sw:int=4):
       origins   for each output line, the 1-based original line number (None if inserted)
       printed   1-based line numbers explicitly addressed by ``p``
 
-    Call ``res.format_diff(context=1)`` for a unified-diff-style summary.
-    Each contiguous changed block shows all removed lines before all added lines.
-    ``maxlen=n`` caps each diff row at ``n`` chars plus a closing ``…``.
-    Where a run of changed rows holds as many ``-`` rows as ``+`` rows, the nth ``-`` row pairs with the nth ``+`` row.
-    A capped row of a pair starts 20 chars before the pair's first difference, with ``…`` after its address.
-    Every other capped row keeps its start.
-    Non-empty diffs start with ``--- original`` and ``+++ modified`` headers.
-    A result that changed nothing has an empty diff.
-    Lines addressed by ``p`` are not part of the diff.
-    ``res.format_printed()`` returns them as a bare ``lnhashview``, never capped or truncated.
-    ``str(res)`` and the repr show the diff, then a ``# printed`` header, then the printed lines.
-    With no diff, they show the printed lines alone.
-    NB: ``file_exhash``/``cell_exhash`` with ``inplace=True`` (their default) do not
-    return an EditResult: they return that output as a string, with the diff display-truncated via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``.
+    Call ``res.format_diff(context=1)`` for a unified-diff-style summary. Each contiguous changed block shows all removed lines before all added lines. ``maxlen=n`` caps each diff row at ``n`` chars plus a closing ``…``. Where a run of changed rows holds as many ``-`` rows as ``+`` rows, the nth ``-`` row pairs with the nth ``+`` row. A capped row of a pair starts 20 chars before the pair's first difference, with ``…`` after its address. Every other capped row keeps its start. Non-empty diffs start with ``--- original`` and ``+++ modified`` headers. A result that changed nothing has an empty diff. Lines addressed by ``p`` are not part of the diff. ``res.format_printed()`` returns them as a bare ``lnhashview``, never capped or truncated. ``str(res)`` and the repr show the diff, then a ``# printed`` header, then the printed lines. With no diff, they show the printed lines alone.
+    NB: ``file_exhash``/``cell_exhash`` with ``inplace=True`` (their default) do not return an EditResult: they return that output as a string, with the diff display-truncated via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``.
 
     Examples::
 
@@ -213,33 +189,17 @@ def file_exhash(path:str, *cmds:tuple, sw:int=4, inplace:bool=True):
     r'''Read files and notebook cells, apply file-aware exhash commands, and return per-target results or a combined diff.
 
     Command tuples are the ``exhash.skill`` module docstring's; ``path`` (expands ``~``, as do qualified addresses) is the
-    default file context for unqualified addresses. Prefix source address
-    strings, and ``m``/``t`` destination strings, with ``path:`` to target
-    another file, or ``path.ipynb:cellid:`` to target one notebook cell's
+    default file context for unqualified addresses. Prefix source address strings, and ``m``/``t`` destination strings, with ``path:`` to target another file, or ``path.ipynb:cellid:`` to target one notebook cell's
     source (``cellid`` may be an exact id or unique prefix)::
 
       ("src/a.py:10|qq|,20|u7|", "m", "src/b.py:$")
 
-    A range must stay within one file or cell. An ``m``/``t`` destination that
-    omits the prefix inherits it from the *first address*, never from ``path``:
-    a bare destination like ``$`` targets the source's own file, even when
-    ``path`` names another. So whenever the source is qualified, qualify the
-    destination too. Escape literal colons in filenames as ``\:`` and literal
-    backslashes as ``\\``. Missing files are treated as empty only for commands
+    A range must stay within one file or cell. An ``m``/``t`` destination that omits the prefix inherits it from the *first address*, never from ``path``:
+    a bare destination like ``$`` targets the source's own file, even when ``path`` names another. So whenever the source is qualified, qualify the destination too. Escape literal colons in filenames as ``\:`` and literal backslashes as ``\\``. Missing files are treated as empty only for commands
     valid against an empty buffer (``0|AA|`` with ``a``/``i``, or as an
-    ``m``/``t`` destination). Creating a file also creates its missing parent
-    directories. Cells are never created: a cell target must
-    already exist, or the command raises ``KeyError``.
+    ``m``/``t`` destination). Creating a file also creates its missing parent directories. Cells are never created: a cell target must already exist, or the command raises ``KeyError``.
 
-    By default (``inplace=True``) write changed files only after every command succeeds.
-    If any command fails, write nothing.
-    Return each target's diff (rows capped at 180 characters and at most 15 lines, via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``), then its lines addressed by ``p`` under a ``# printed`` header.
-    Printed lines are never capped or truncated.
-    A ``p``-only call writes nothing and returns the printed lines as a bare ``lnhashview``.
-    A call that changes and prints nothing returns ``none: No changes.``
-    With more than one reported target, each target with only printed lines is headed by ``# file <path>`` or ``# cell <id>``.
-    Pass ``inplace=False`` to preview instead: a ``FileSetEditResult`` is returned with ``files``, ``changed``, ``printed``, ``default_path``,
-    ``res[path]`` (cell targets under ``'path:cellid'``), and ``res.format_diff(context=1)``.
+    By default (``inplace=True``) write changed files only after every command succeeds. If any command fails, write nothing. Return each target's diff (rows capped at 180 characters and at most 15 lines, via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``), then its lines addressed by ``p`` under a ``# printed`` header. Printed lines are never capped or truncated. A ``p``-only call writes nothing and returns the printed lines as a bare ``lnhashview``. A call that changes and prints nothing returns ``none: No changes.`` With more than one reported target, each target with only printed lines is headed by ``# file <path>`` or ``# cell <id>``. Pass ``inplace=False`` to preview instead: a ``FileSetEditResult`` is returned with ``files``, ``changed``, ``printed``, ``default_path``, ``res[path]`` (cell targets under ``'path:cellid'``), and ``res.format_diff(context=1)``.
     '''
     native = _edit_files(str(path), _normalize_cmds(cmds), sw=sw, inplace=inplace)
     files = {r.path: FileEditResult(r) for r in native}
@@ -263,17 +223,9 @@ def lnhashview_cells(path:str, *cell_ids:str, start:int=None, end:int=None) -> "
 def cell_exhash(path:str, cell_id:str, *cmds:tuple, sw:int=4, inplace:bool=True):
     """Apply exhash commands to the source of notebook cell ``cell_id`` in ipynb file at ``path`` (expands ``~``).
 
-    Command tuples are the ``exhash.skill`` module docstring's; use
-    ``lnhashview_cell(path, cell_id)`` for addresses.
-    ``cell_id`` may be an exact id or unique prefix.
+    Command tuples are the ``exhash.skill`` module docstring's; use ``lnhashview_cell(path, cell_id)`` for addresses. ``cell_id`` may be an exact id or unique prefix.
 
-    By default (``inplace=True``) write the edited source back when the source actually
-    changed (preserving the cell's original str-or-list-of-lines form; the notebook
-    re-serializes in Jupyter's JSON layout). If any command fails, write nothing.
-    Return the diff (rows capped at 180 characters and at most 15 lines, via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``), then the lines addressed by ``p`` under a ``# printed`` header.
-    A ``p``-only call writes nothing and returns the printed lines as a bare, untruncated ``lnhashview``.
-    A call that changes and prints nothing returns ``none: No changes.``
-    Pass ``inplace=False`` to preview instead: the EditResult is returned without touching the file.
+    By default (``inplace=True``) write the edited source back when the source actually changed (preserving the cell's original str-or-list-of-lines form; the notebook re-serializes in Jupyter's JSON layout). If any command fails, write nothing. Return the diff (rows capped at 180 characters and at most 15 lines, via ``format_diff(maxlen=MAXLEN)`` and ``truncate_diff``), then the lines addressed by ``p`` under a ``# printed`` header. A ``p``-only call writes nothing and returns the printed lines as a bare, untruncated ``lnhashview``. A call that changes and prints nothing returns ``none: No changes.`` Pass ``inplace=False`` to preview instead: the EditResult is returned without touching the file.
     """
     res = _edit_cell(str(path), cell_id, _normalize_cmds(cmds), sw=sw, inplace=inplace)
     return _diff_out(res) if inplace else res

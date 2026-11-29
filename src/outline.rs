@@ -1,5 +1,4 @@
-//! Markdown outline scan: headings, fenced-block handling, and the inline-link
-//! table, matching the semantics established by toolslm's read_md.
+//! Markdown outline scan: headings, fenced-block handling, and the inline-link table, matching the semantics established by toolslm's read_md.
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -8,19 +7,15 @@ static HEADING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(
 static FENCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
 static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\(([^)\s]+)\)").unwrap());
 
-/// One ATX heading: level, title, and the span of its section.
-/// Lines are 1-based; `end_line` is the last non-blank line before the next
-/// heading of the same or a higher level.
+/// One ATX heading: level, title, and the span of its section. Lines are 1-based; `end_line` is the last non-blank line before the next heading of the same or a higher level.
 pub struct HeadingRow { pub level: usize, pub title: String, pub start_line: usize, pub end_line: usize }
 
-/// One inline link (images excluded), numbered in document reading order.
-/// `tail` is the rest of the line after the link, up to the next link.
+/// One inline link (images excluded), numbered in document reading order. `tail` is the rest of the line after the link, up to the next link.
 pub struct LinkRow { pub n: usize, pub txt: String, pub url: String, pub tail: String, pub line: usize }
 
 fn clean_tail(tail: &str) -> String { tail.trim().trim_start_matches(':').trim().to_string() }
 
-/// Scan Markdown into heading and link tables. With `rm_fenced`, backtick and
-/// tilde fenced blocks (and the fence lines themselves) are invisible to both.
+/// Scan Markdown into heading and link tables. With `rm_fenced`, backtick and tilde fenced blocks (and the fence lines themselves) are invisible to both.
 pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut headings: Vec<(usize, String, usize)> = Vec::new();
@@ -118,8 +113,7 @@ fn walk_code(node: Node, src: &[u8], lang: &str, depth: usize, rows: &mut Vec<He
     }
 }
 
-/// Scan source code into preorder section rows using the language's tree-sitter
-/// grammar. `level` is section nesting depth, not AST depth.
+/// Scan source code into preorder section rows using the language's tree-sitter grammar. `level` is section nesting depth, not AST depth.
 pub fn scan_code(text: &str, lang: &str) -> Result<Vec<HeadingRow>, String> {
     let language = lang_of(lang).ok_or_else(|| format!("unsupported language: {lang}"))?;
     let mut parser = Parser::new();

@@ -1,7 +1,6 @@
 //! exhash — Verified Line-Addressed File Editor
 //!
-//! Shared text/file/notebook editing and command parsing for Rust embedders and
-//! the Python APIs/CLIs. Python bindings live in the separate `exhash-py` crate.
+//! Shared text/file/notebook editing and command parsing for Rust embedders and the Python APIs/CLIs. Python bindings live in the separate `exhash-py` crate.
 
 mod commands;
 mod engine;

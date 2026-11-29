@@ -8,8 +8,7 @@ const HASH_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 
 /// Compute the 12-bit lnhash of a line's content.
 ///
-/// The hash is the low 12 bits of CRC-32 (IEEE) over the UTF-8 line content
-/// (excluding the line ending), matching Python's `zlib.crc32(line) & 0xfff`.
+/// The hash is the low 12 bits of CRC-32 (IEEE) over the UTF-8 line content (excluding the line ending), matching Python's `zlib.crc32(line) & 0xfff`.
 pub fn line_hash_u16(line: &str) -> u16 { (crc32fast::hash(line.as_bytes()) & 0xfff) as u16 }
 
 pub fn format_hash(hash: u16) -> String { format!("{}{}", HASH_ALPHABET[((hash >> 6) & 63) as usize] as char, HASH_ALPHABET[(hash & 63) as usize] as char) }
@@ -18,8 +17,7 @@ pub fn format_hash(hash: u16) -> String { format!("{}{}", HASH_ALPHABET[((hash >
 pub fn format_lnhash(lineno: usize, line: &str) -> String { format!("{}|{}|", lineno, format_hash(line_hash_u16(line))) }
 
 /// Format lines as `lineno|hash|content`, with line numbers space-padded to align the shown range.
-/// `start` and `end` are 1-based inclusive. Pass `None` for defaults (1 and len).
-/// `end` past EOF is clamped to the last line.
+/// `start` and `end` are 1-based inclusive. Pass `None` for defaults (1 and len). `end` past EOF is clamped to the last line.
 /// Returns an error if start is 0, end < start, or start is beyond EOF.
 pub fn lnhashview(lines: &[&str], start: Option<usize>, end: Option<usize>) -> Result<Vec<String>, EditError> {
     if lines.is_empty() { return Ok(vec![]); }

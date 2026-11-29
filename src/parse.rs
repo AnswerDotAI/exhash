@@ -68,9 +68,7 @@ pub fn split_text_payload(text: &str) -> Vec<String> { text.split('\n').map(|lin
 
 /// Parse commands from an ex-style script string.
 ///
-/// Commands are separated by newlines. For `a`/`i`/`c` (and for global subcommands
-/// that are `a`/`i`/`c`), the following lines up to a `.` line (dot on its own line)
-/// are taken as the text block.
+/// Commands are separated by newlines. For `a`/`i`/`c` (and for global subcommands that are `a`/`i`/`c`), the following lines up to a `.` line (dot on its own line) are taken as the text block.
 pub fn parse_commands_from_script(script: &str) -> Result<Vec<Command>, EditError> {
     let mut lines = script.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).peekable();
 

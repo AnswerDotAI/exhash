@@ -77,15 +77,13 @@ pub fn truncate_diff(s: &str, max_lines: usize) -> String {
 }
 
 impl EditResult {
-    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare.
-    /// `trunc` caps diff rows at `MAXLEN` characters and the diff at `MAX_DIFF_LINES` lines, for display.
+    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare. `trunc` caps diff rows at `MAXLEN` characters and the diff at `MAX_DIFF_LINES` lines, for display.
     pub fn report(&self, original_lines: &[&str], context: usize, trunc: bool) -> String {
         let diff = self.format_diff_with_maxlen(original_lines, context, trunc.then_some(MAXLEN));
         with_printed(if trunc { truncate_diff(&diff, MAX_DIFF_LINES) } else { diff }, self.format_printed())
     }
 
-    /// Render the lines addressed by `p` as a bare `lnhashview`, with no tags or headers.
-    /// Line numbers are space-padded to the width of the largest one. Rows are never capped.
+    /// Render the lines addressed by `p` as a bare `lnhashview`, with no tags or headers. Line numbers are space-padded to the width of the largest one. Rows are never capped.
     pub fn format_printed(&self) -> String {
         let width = self.printed.last().map_or(0, |n| n.to_string().len());
         self.printed.iter().map(|&n| {
@@ -96,17 +94,10 @@ impl EditResult {
 
     /// Format a unified-diff-style summary of changes.
     ///
-    /// Non-header lines are prefixed with ` ` (context), `+` (added/modified), or `-` (deleted),
-    /// followed by the lnhash and content. `context` controls how many unchanged lines
-    /// surround each hunk (default 1). Non-empty diffs start with `--- original` and `+++ modified`
-    /// headers. A result that changed nothing gives an empty string. Lines addressed by `p` are
-    /// not part of the diff. `format_printed` renders them.
-    /// A line that a command moved, as `m` and `sort` do, shows as removed where it stood and added where it stands.
+    /// Non-header lines are prefixed with ` ` (context), `+` (added/modified), or `-` (deleted), followed by the lnhash and content. `context` controls how many unchanged lines surround each hunk (default 1). Non-empty diffs start with `--- original` and `+++ modified` headers. A result that changed nothing gives an empty string. Lines addressed by `p` are not part of the diff. `format_printed` renders them. A line that a command moved, as `m` and `sort` do, shows as removed where it stood and added where it stands.
     pub fn format_diff(&self, original_lines: &[&str], context: usize) -> String { self.format_diff_with_maxlen(original_lines, context, None) }
 
-    /// `format_diff`, capping each row at `maxlen` chars plus a closing `…`.
-    /// A capped row that has a changed counterpart starts shortly before their first difference, so the edit shows.
-    /// A `…` after its lnhash marks the skipped head. Any other capped row keeps its head.
+    /// `format_diff`, capping each row at `maxlen` chars plus a closing `…`. A capped row that has a changed counterpart starts shortly before their first difference, so the edit shows. A `…` after its lnhash marks the skipped head. Any other capped row keeps its head.
     pub fn format_diff_with_maxlen(&self, original_lines: &[&str], context: usize, maxlen: Option<usize>) -> String {
         let mod_set: BTreeSet<usize> = self.modified.iter().copied().collect();
         let del_set: BTreeSet<usize> = self.deleted.iter().copied().collect();
@@ -183,9 +174,7 @@ impl EditResult {
 /// Shared chars kept before the first difference in a capped row that skips its head.
 const DIFF_LEAD: usize = 20;
 
-/// Leading chars that each event's row skips when capped.
-/// A changed run's nth `-` pairs with its nth `+` when their counts match.
-/// A paired row skips to `DIFF_LEAD` chars before the pair's first difference.
+/// Leading chars that each event's row skips when capped. A changed run's nth `-` pairs with its nth `+` when their counts match. A paired row skips to `DIFF_LEAD` chars before the pair's first difference.
 fn pair_skips(events: &[(char, String, &str)]) -> Vec<usize> {
     let mut skips = vec![0; events.len()];
     let mut off = 0;
@@ -204,9 +193,7 @@ fn pair_skips(events: &[(char, String, &str)]) -> Vec<usize> {
     skips
 }
 
-/// The new lines, by index, that keep their place in a diff. They are the run of lines with rising origins that holds
-/// the most lines no command changed, and then the most lines. A diff shows each other line that has an origin as
-/// removed where it stood and added where it stands, as it shows a line moved from another file.
+/// The new lines, by index, that keep their place in a diff. They are the run of lines with rising origins that holds the most lines no command changed, and then the most lines. A diff shows each other line that has an origin as removed where it stood and added where it stands, as it shows a line moved from another file.
 fn anchored(origins: &[Option<usize>], modified: &BTreeSet<usize>, old_len: usize) -> BTreeSet<usize> {
     // The heaviest run ending at each line, as (unchanged lines, lines), and the line before it in that run.
     // A Fenwick tree over origins gives the heaviest run that ends below an origin.
@@ -236,8 +223,7 @@ fn anchored(origins: &[Option<usize>], modified: &BTreeSet<usize>, old_len: usiz
     kept
 }
 
-/// `prefix` then `text`, capped at `maxlen` chars plus a closing `…`.
-/// A capped row drops `skip` leading chars of `text` behind a `…`.
+/// `prefix` then `text`, capped at `maxlen` chars plus a closing `…`. A capped row drops `skip` leading chars of `text` behind a `…`.
 fn cap_row(prefix: &str, text: &str, skip: usize, maxlen: usize) -> String {
     let row = format!("{prefix}{text}");
     if row.chars().count() <= maxlen { return row; }
@@ -683,9 +669,7 @@ impl Engine {
 
 /// Apply `commands` to the input text.
 ///
-/// Each command's lnhashes are verified immediately before it is applied. Single-line
-/// addresses may match the current text or a call-start hash recorded by an earlier
-/// in-place edit.
+/// Each command's lnhashes are verified immediately before it is applied. Single-line addresses may match the current text or a call-start hash recorded by an earlier in-place edit.
 pub fn edit_text(input: &str, commands: &[Command]) -> Result<EditResult, EditError> { edit_text_with_sw(input, commands, 4) }
 
 pub fn edit_text_with_sw(input: &str, commands: &[Command], sw: usize) -> Result<EditResult, EditError> {
@@ -747,10 +731,7 @@ fn match_error(err: fancy_regex::Error) -> EditError { EditError::new(format!("r
 
 fn is_name_byte(b: u8) -> bool { b == b'_' || b.is_ascii_alphanumeric() }
 
-/// Strict template check: every `$` group reference in `repl` must resolve against `re`'s
-/// groups. The expand grammar substitutes unknown references with the EMPTY string -- in an
-/// editor that is silent corruption, so unknown references fail loudly here instead. `$$`
-/// (the literal-`$` escape) and a `$` before a non-name character involve no group and pass.
+/// Strict template check: every `$` group reference in `repl` must resolve against `re`'s groups. The expand grammar substitutes unknown references with the EMPTY string -- in an editor that is silent corruption, so unknown references fail loudly here instead. `$$` (the literal-`$` escape) and a `$` before a non-name character involve no group and pass.
 fn verify_template(re: &Regex, repl: &str) -> Result<(), EditError> {
     let names: std::collections::HashSet<&str> = re.capture_names().flatten().collect();
     let n = re.captures_len(); // includes $0

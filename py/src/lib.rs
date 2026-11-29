@@ -7,9 +7,7 @@ use pyo3::prelude::*;
 
 use ::exhash::{Command, CommandField, Subcommand, command_from_fields};
 
-/// Run a panic-prone pure-Rust step, converting any panic into a clean
-/// `RuntimeError` instead of surfacing pyo3's `BaseException`-derived
-/// `PanicException`.
+/// Run a panic-prone pure-Rust step, converting any panic into a clean `RuntimeError` instead of surfacing pyo3's `BaseException`-derived `PanicException`.
 fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| PyRuntimeError::new_err(format!("internal error in exhash while {what} (this is a bug, please report it)")))
 }
@@ -116,9 +114,7 @@ fn lnhashview(text: &str, start: Option<usize>, end: Option<usize>) -> PyResult<
     guard("listing lines", || ::exhash::lnhashview(&lines, start, end))?.map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// Scan Markdown into `(headings, links)` tuples for the Python outline layer.
-/// Headings are `(level, title, start_line, end_line)`; links are
-/// `(n, txt, url, tail, line)`. Lines are 1-based.
+/// Scan Markdown into `(headings, links)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line)`. Lines are 1-based.
 #[pyfunction]
 #[pyo3(signature = (text, rm_fenced=true))]
 fn md_scan(text: &str, rm_fenced: bool) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>)> {
@@ -127,8 +123,7 @@ fn md_scan(text: &str, rm_fenced: bool) -> PyResult<(Vec<(usize, String, usize, 
         links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line)).collect()))
 }
 
-/// Scan source code into preorder `(level, title, start_line, end_line)` rows
-/// via tree-sitter; `level` is section nesting depth. Lines are 1-based.
+/// Scan source code into preorder `(level, title, start_line, end_line)` rows via tree-sitter; `level` is section nesting depth. Lines are 1-based.
 #[pyfunction]
 fn code_scan(text: &str, lang: &str) -> PyResult<Vec<(usize, String, usize, usize)>> {
     let rows = guard("scanning code", || ::exhash::scan_code(text, lang))?.map_err(PyValueError::new_err)?;
