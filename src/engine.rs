@@ -424,11 +424,15 @@ impl Engine {
         match sub { Subcommand::Append(text) | Subcommand::Insert(text) | Subcommand::Change(text) => self.insert_before(0, text), _ => Ok(()) }
     }
 
-    fn resolve_range(&self, start: usize, end: usize) -> Result<(usize, usize), EditError> {
+    fn resolve_range(&self, start: usize, end: usize) -> Result<(usize, usize), EditError> { self.resolve_range_mode(start, end, false) }
+
+    fn resolve_range_mode(&self, start: usize, end: usize, clamp_end: bool) -> Result<(usize, usize), EditError> {
         if start == 0 || end == 0 { return Err(EditError::new("address 0 is not valid for this command")); }
         if start > end { return Err(EditError::new(format!("invalid range: {start}..{end}"))); }
-        if end > self.lines.len() { return Err(EditError::new(format!("address out of range: {end} > {}", self.lines.len()))); }
-        Ok((start - 1, end - 1))
+        let len = self.lines.len();
+        if !clamp_end && end > len { return Err(EditError::new(format!("address out of range: {end} > {len}"))); }
+        if start > len { return Err(EditError::new(format!("address out of range: {start} > {len}"))); }
+        Ok((start - 1, end.min(len) - 1))
     }
 
     fn delete_range(&mut self, start: usize, end: usize) -> Result<(), EditError> {
@@ -630,13 +634,13 @@ impl Engine {
     }
 
     fn print_range(&mut self, start: usize, end: usize) -> Result<(), EditError> {
-        let (s, e) = self.resolve_range(start, end)?;
+        let (s, e) = self.resolve_range_mode(start, end, true)?;
         for idx in s..=e { self.lines[idx].printed = true; }
         Ok(())
     }
 
     fn global(&mut self, start: usize, end: usize, invert: bool, pattern: &str, subcmd: &Subcommand) -> Result<(), EditError> {
-        let (s, e) = self.resolve_range(start, end)?;
+        let (s, e) = self.resolve_range_mode(start, end, matches!(subcmd, Subcommand::Print))?;
         let re = build_regex(pattern, false)?;
 
         // Clear existing marks.

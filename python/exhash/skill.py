@@ -5,10 +5,10 @@ r"""Read, navigate and precisely edit files and notebook cells using hash-verifi
 
 ### Edit loop
 
-- view before any possible edit: `lnhashview_file`, `lnhashview_cell`, `lnhashview_cells`, `rg(lnhashs=True)` or verified outline views; display bare, never joined, printed or reformatted
+- view before editing: `lnhashview_{file,cell,cells}`, `rg(lnhashs=True)`, outline views, or `file_exhash` `p`
 - addresses: copy from that view; never guess line numbers, find them by text search, or compute hashes
 - non-trivial edit: build `cmds = [...]` first; failed: fix `cmds`, retry    /no retyping
-- apply: `file_exhash(path, *cmds)` or `cell_exhash(path, cell_id, *cmds)`; read returned diff; its rows, lines are capped: add `p` for full lines
+- apply: `file_exhash([path,] *cmds)` (omit `path` when all addresses are qualified) or `cell_exhash(path, cell_id, *cmds)`; capped diff: add `p` for full lines
 - re-view before building more commands, after a stale-hash error too; structural edits shift later lines: apply bottom-to-top
 
 ### Addresses
@@ -35,14 +35,14 @@ r"""Read, navigate and precisely edit files and notebook cells using hash-verifi
 - `(addr, "y", source, dest)`: transliterate chars (equal counts)
 - `(addr, "g"|"g!"|"v", pat, sub)`: address-free sub (`("d",)`, `("s", "foo", "bar", "g")`) on each addressed line matching pat (`g!`, `v`: not matching); no nesting
 - patterns: fancy-regex: lookbehind, lookahead, backreferences `\1`; matching error, backtracking limit included: whole call aborted, nothing written
-- read exact lines: `("%", "p")`, `("12,20", "p")`, several `(addr, "p")` across files, `(addr, "g", pat, ("p",))`    /verified rows, never truncated
+- read exact lines (never truncated; `p` clamps at EOF; multi-target adds `# file <path>`): `file_exhash("a.py", ("1,20", "p"), ("80,95", "p"))`; `file_exhash(("a.py:1,20", "p"), ("b.py:1,20", "p"))`; `(addr, "g", pat, ("p",))`
 
 ### Transfer
 
 - existing lines: `m`, `t`, never retype:
 ```python
-file_exhash(path, ("src/a.py:10|qq|,20|u7|", "m", "src/b.py:$"))
-file_exhash(path, ("nb.ipynb:ab12cd34:%", "t", "snippets.py:0|AA|"))
+file_exhash(("src/a.py:10|qq|,20|u7|", "m", "src/b.py:$"))
+file_exhash(("nb.ipynb:ab12cd34:%", "t", "snippets.py:0|AA|"))
 ```
 - reflow: `j` the range; re-view; one `g`-flagged `s` inserts breaks before chosen tokens: `(addr, "s", r", ('foo'|'bar'|'baz')", ",\n    $1", "g")`
 

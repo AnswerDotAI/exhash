@@ -172,26 +172,29 @@ def exhash(
 
 @fail_clean(*_STDEXCS)
 def file_exhash(
-    path:str, # Default file path for unqualified addresses (expands `~`)
+    path:str|Path|tuple, # Default file path for unqualified addresses (expands `~`), or first command tuple when all addresses are qualified
     *cmds:tuple, # File-aware `(address, op, ...)` command tuples
     sw:int=4, # Shift width in spaces for `<` and `>` indent commands
     inplace:bool=True, # Write changed files and return a compact diff; `False` previews as `FileSetEditResult`
 ):
     r"""Read files and notebook cells, apply file-aware exhash commands, and return a combined diff or `FileSetEditResult`.
 
-    Command tuples follow `exhash.skill`; `path` (and qualified addresses) expand `~`. Prefix source addresses and `m`/`t` destinations with `path:` to target another file, or `path.ipynb:cellid:` to target one notebook cell (`cellid` may be an exact id or unique prefix):
+    Command tuples follow `exhash.skill`; `path` (and qualified addresses) expand `~`. Prefix source addresses and `m`/`t` destinations with `path:` to target another file, or `path.ipynb:cellid:` to target one notebook cell (`cellid` may be an exact id or unique prefix). Omit `path` (pass the first command tuple directly) when every address is qualified:
 
     ```python
-    ("src/a.py:10|qq|,20|u7|", "m", "src/b.py:$")
+    file_exhash(("a.py:1,20", "p"), ("b.py:1,20", "p"))
+    file_exhash(("src/a.py:10|qq|,20|u7|", "m", "src/b.py:$"))
     ```
 
-    A range must stay within one file or cell. An `m`/`t` destination without a prefix inherits it from the first address rather than `path`, so qualify both ends whenever the source is qualified. Escape literal colons in filenames as `\:` and backslashes as `\\`. Missing files act as empty buffers only for commands valid on empty buffers (`0|AA|` with `a`/`i`, or as an `m`/`t` destination) and create missing parent directories; missing cells always raise `KeyError`.
+    A range must stay within one file or cell. An `m`/`t` destination without a prefix inherits it from the first address rather than `path`, so qualify both ends whenever the source is qualified. Escape literal colons in filenames as `\:` and backslashes as `\\`. Plain numeric `p` ranges (and `g`/`g!`/`v` with `("p",)` subcommand) clamp `end` at EOF when `start` is in range; edit commands stay strict. Missing files act as empty buffers only for commands valid on empty buffers (`0|AA|` with `a`/`i`, or as an `m`/`t` destination) and create missing parent directories; missing cells always raise `KeyError`.
 
-    With `inplace=True`, changed files are written only after every command succeeds. Returns each target's diff (capped at 180 characters and 15 lines via `format_diff(maxlen=MAXLEN)` and `truncate_diff`) followed by untruncated `p` lines under `# printed`, a bare `lnhashview` for `p`-only calls, or `none: No changes.` when nothing changed or printed. With `inplace=False`, writes nothing and returns a `FileSetEditResult` indexed by `res[path]` (or `'path:cellid'` for cells).
+    With `inplace=True`, changed files are written only after every command succeeds. Returns each target's diff (capped at 180 characters and 15 lines via `format_diff(maxlen=MAXLEN)` and `truncate_diff`) followed by untruncated `p` lines under `# printed`, a bare `lnhashview` for single-target `p`-only calls, `# file <path>` / `# cell <id>` sections for multi-target `p`-only calls, or `none: No changes.` when nothing changed or printed. With `inplace=False`, writes nothing and returns a `FileSetEditResult` indexed by `res[path]` (or `'path:cellid'` for cells).
     """
-    native = _edit_files(str(path), _normalize_cmds(cmds), sw=sw, inplace=inplace)
+    if isinstance(path, tuple): cmds, default_path = (path, *cmds), ''
+    else: default_path = '' if path is None else str(path)
+    native = _edit_files(default_path, _normalize_cmds(cmds), sw=sw, inplace=inplace)
     files = {r.path: FileEditResult(r) for r in native}
-    result = FileSetEditResult(files, _norm_path(path))
+    result = FileSetEditResult(files, _norm_path(default_path) if default_path else '')
     return PrettyString(result._trunc_report() or 'none: No changes.') if inplace else result
 
 

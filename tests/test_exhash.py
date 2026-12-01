@@ -726,6 +726,20 @@ def test_file_exhash_print_takes_bare_line_numbers_in_qualified_addresses(tmp_pa
     assert out == f"# file {a}\n{lnhash(2, 'beta')}beta\n# cell 9f8e\n{lnhash(2, 'y = 2')}y = 2\n{lnhash(3, 'z = 3')}z = 3\n"
 
 
+def test_file_exhash_optional_path_and_print_clamping(tmp_path):
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("alpha\nbeta\n")
+    b.write_text("gamma\n")
+    out = str(file_exhash((f"{a}:1,50", "p"), (f"{b}:1,10", "p")))
+    assert out == f"# file {a}\n{lnhash(1, 'alpha')}alpha\n{lnhash(2, 'beta')}beta\n# file {b}\n{lnhash(1, 'gamma')}gamma\n"
+    assert str(file_exhash((f"{a}:1,50", "g", "beta", ("p",)))) == f"{lnhash(2, 'beta')}beta\n"
+    with pytest.raises(ValueError, match="unqualified address requires a default path"): file_exhash(("1,2", "p"))
+    with pytest.raises(ValueError, match="out of range"): file_exhash((f"{a}:5,10", "p"))
+    with pytest.raises(ValueError, match="out of range"): file_exhash(str(a), (f"{lnhash(1, 'alpha')},50|AA|", "d"))
+    file_exhash((f"{a}:{lnhash(2, 'beta')}", "m", f"{b}:$"))
+    assert a.read_text() == "alpha\n" and b.read_text() == "gamma\nbeta\n"
+
+
 def test_journal_records_each_write(tmp_path, monkeypatch):
     "With `EXHASH_JOURNAL` set, each write records its changed files and cells in its author's file, before writing."
     import json

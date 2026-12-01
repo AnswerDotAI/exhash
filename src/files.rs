@@ -62,12 +62,12 @@ fn unescape(path: &str) -> String {
     }
     out
 }
-fn address(input: &str, default: &Target) -> Result<(Target, String, String)> {
+fn address(input: &str, default: Option<&Target>) -> Result<(Target, String, String)> {
     // A bare line number must end the field or precede `,`. Otherwise a cell ID such as `9f8e` would read as line 9.
     static ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:(\$|%|\d+\|[A-Za-z0-9_-]{2}\|)|(\d+)(?:,|$))").unwrap());
     static CELL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*\.ipynb):([A-Za-z0-9_-]+)$").unwrap());
     let input = input.trim_start();
-    let mut target = default.clone();
+    let mut target = None;
     let mut rest = input;
     if !ADDR.is_match(input) {
         let mut escaped = false;
@@ -77,13 +77,14 @@ fn address(input: &str, default: &Target) -> Result<(Target, String, String)> {
             if c != ':' || !ADDR.is_match(&input[i + 1..]) { continue; }
             if i == 0 { return Err(invalid("empty filename prefix")); }
             let path = normalize_path(&unescape(&input[..i]))?;
-            target = match CELL.captures(&path) { Some(m) => Target::new(m[1].into(), Some(m[2].into())), None => Target::new(path, None) };
+            target = Some(match CELL.captures(&path) { Some(m) => Target::new(m[1].into(), Some(m[2].into())), None => Target::new(path, None) });
             rest = &input[i + 1..];
             break;
         }
     }
     let m = ADDR.captures(rest).and_then(|c| c.get(1).or(c.get(2)))
         .ok_or_else(|| invalid(format!("expected exhash address near {:?}", input.chars().take(40).collect::<String>())))?;
+    let target = match target { Some(t) => t, None => default.cloned().ok_or_else(|| invalid("unqualified address requires a default path"))? };
     Ok((target, m.as_str().into(), rest[m.end()..].into()))
 }
 
@@ -230,16 +231,16 @@ impl Files {
 
 /// Apply structured file-aware commands, optionally writing changed files/cells. Cell ID prefixes are resolved once; each notebook is read/written only once.
 pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace: bool) -> Result<Vec<FileEdit>> {
-    let default = Target::new(normalize_path(path)?, None);
+    let default = (!path.is_empty()).then(|| normalize_path(path).map(|p| Target::new(p, None))).transpose()?;
     let mut files = Files::default();
     let mut parsed = vec![];
     for fields in commands {
         let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields.as_slice() else {
             return Err(invalid("command must start with (address, op) strings"));
         };
-        let (src, addr1, tail) = address(addr, &default)?;
+        let (src, addr1, tail) = address(addr, default.as_ref())?;
         let (local_addr, tail) = if let Some(tail) = tail.strip_prefix(',') {
-            let (src2, addr2, tail) = address(tail, &src)?;
+            let (src2, addr2, tail) = address(tail, Some(&src))?;
             if src != src2 { return Err(invalid("a range must stay within one file or cell")); }
             (format!("{addr1},{addr2}"), tail)
         } else { (addr1.clone(), tail) };
@@ -247,7 +248,7 @@ pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace
         let mut local = vec![CommandField::Str(local_addr), CommandField::Str(op.clone())];
         let (dest, dest_addr) = if matches!(op.as_str(), "m" | "t") {
             let [CommandField::Str(dest)] = rest else { return Err(invalid("m/t requires one destination address")); };
-            let (dest, dest_addr, tail) = address(dest, &src)?;
+            let (dest, dest_addr, tail) = address(dest, Some(&src))?;
             if !tail.trim().is_empty() { return Err(invalid(format!("unexpected trailing characters after destination: {tail:?}"))); }
             local.push(CommandField::Str(dest_addr.clone()));
             (Some(dest), Some(dest_addr))
@@ -257,7 +258,7 @@ pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace
         let destination = dest.map(|d| files.load(d, dest_addr.as_deref() == Some("0|AA|"))).transpose()?;
         parsed.push(BufferCommand { target, command, destination });
     }
-    if files.buffers.is_empty() { files.load(default, false)?; }
+    if files.buffers.is_empty() && let Some(default) = default { files.load(default, false)?; }
     let buffers = files.buffers.iter().map(|b| (b.target.key(), output_text(&b.text.lines().map(str::to_owned).collect::<Vec<_>>(), true))).collect();
     let results = edit_buffers_with_sw(buffers, parsed, sw)?;
     let out: Vec<FileEdit> = files.buffers.iter().zip(results)
