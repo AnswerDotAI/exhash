@@ -8,7 +8,7 @@ def test_exhash_magic(tmp_path):
     payload = "x = '''one'''\ny = \"\"\"two\"\"\"\nz = r'\\n raw'"
     exhash_magic(f"{p} 0|AA| a", payload + "\n")  # IPython ends a cell body with a newline
     assert Path(p).read_text() == payload + "\n"
-    res = exhash_magic(f"{p} {lnhash(2, 'y = \"\"\"two\"\"\"')} c", "y = 2\n")
+    res = exhash_magic(f"{p} {lnhash(2, payload.splitlines()[1])} c", "y = 2\n")
     assert "y = 2" in str(res)
     assert repr(res) == str(res)  # displays verbatim under IPython, not as a quoted repr
     assert Path(p).read_text() == "x = '''one'''\ny = 2\nz = r'\\n raw'\n"
