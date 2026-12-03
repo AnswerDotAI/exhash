@@ -741,21 +741,21 @@ def test_file_exhash_optional_path_and_print_clamping(tmp_path):
 
 
 def test_journal_records_each_write(tmp_path, monkeypatch):
-    "With `EXHASH_JOURNAL` set, each write records its changed files and cells in its author's file, before writing."
+    "With `EDIT_JOURNAL` set, each write records its changed files and cells in its author's file, before writing."
     import json
-    from exhash import journal
+    from fastcore.tools import journal
     jdir, f = tmp_path/'journal', tmp_path/'t.py'
     f.write_text('a\nb\nc\n')
     file_exhash(str(f), (lnhash(2, 'b'), 'c', 'B'))
-    assert not jdir.exists(), 'nothing is recorded without EXHASH_JOURNAL'
-    monkeypatch.setenv('EXHASH_JOURNAL', str(jdir))
-    monkeypatch.setenv('EXHASH_AUTHOR', 'fork/1')
+    assert not jdir.exists(), 'nothing is recorded without EDIT_JOURNAL'
+    monkeypatch.setenv('EDIT_JOURNAL', str(jdir))
+    monkeypatch.setenv('EDIT_AUTHOR', 'fork/1')
     file_exhash(str(f), (lnhash(3, 'c'), 'a', 'd\ne'), (lnhash(1, 'a'), 'd'))
     nb = tmp_path/'nb.ipynb'
     nb.write_text(json.dumps(dict(cells=[dict(id='abc', cell_type='code', source='x=1\n', metadata={})], metadata={}, nbformat=4, nbformat_minor=5)))
     cell_exhash(str(nb), 'abc', (lnhash(1, 'x=1'), 's', 'x=1', 'x=2'))
     file_exhash(str(f), ('%', 'p'))
-    monkeypatch.setenv('EXHASH_AUTHOR', 'main')
+    monkeypatch.setenv('EDIT_AUTHOR', 'main')
     file_exhash(str(f), ('$', 'd'))
     assert sorted(p.name for p in jdir.iterdir()) == ['fork_1.jsonl', 'main.jsonl']
     j = journal(jdir, author='fork/1')
@@ -766,7 +766,7 @@ def test_journal_records_each_write(tmp_path, monkeypatch):
     assert journal(jdir).stat().total == (3, 3) and len(journal(jdir, since=float('inf'))) == 0
     bad = tmp_path/'notadir'
     bad.write_text('')
-    monkeypatch.setenv('EXHASH_JOURNAL', str(bad))
+    monkeypatch.setenv('EDIT_JOURNAL', str(bad))
     with pytest.raises(OSError): file_exhash(str(f), ('$', 'd'))
     assert f.read_text() == 'B\nc\nd\n', 'a journal that cannot be written stops the edit'
 
