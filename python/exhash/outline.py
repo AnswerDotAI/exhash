@@ -71,8 +71,8 @@ def open_doc(
         res.path = path
         return res
     if isinstance(src, str) and re.match(r'https?://', src):
-        import httpx
-        r = httpx.get(src, follow_redirects=True)
+        import httpx2
+        r = httpx2.get(src, follow_redirects=True)
         r.raise_for_status()
         return _parse_md(r.text, rm_fenced, base=src)
     if isinstance(src, dict) or (lang and lang.lstrip('.').lower() == 'ipynb'): return _parse_nb(src)
