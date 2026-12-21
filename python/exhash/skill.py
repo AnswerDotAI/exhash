@@ -1,7 +1,7 @@
-r"""Read, navigate and precisely edit files and notebook cells using hash-verified addresses; transfer text between files/cells, read large files, and navigate Markdown, code, notebook and linked-document hierarchies.
+r"""Read, navigate and precisely edit files and notebook cells using hash-verified addresses; transfer text between files/cells, read large files, and navigate Markdown, code, notebook, directory and linked-document hierarchies.
 
 - prefer exhash over ad hoc patching (no edit tokens, no per-file sessions)    /exhash guards conflicts itself
-- MUST `open_doc` a file before reading or searching it (`doc(open_doc)`)
+- MUST `open_doc` a file before reading or searching it (`doc(open_doc)`); directories (`Path`/`fname=`) open as `.gitignore`-aware link indexes (`links()`, `open(n)`)
 
 ### Edit loop
 

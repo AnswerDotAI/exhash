@@ -79,29 +79,14 @@ def test_exhash_substitute_tuple_chooses_delimiter_for_slashes():
     res = exhash(text, [(addr, "s", "a/b", "c/d")])
     assert res["lines"] == ["c/d"]
 
-def test_exhash_substitute_rust_capture_groups():
-    text = "abc123def\n"
-    addr = lnhash(1, "abc123def")
-    res = exhash(text, [(addr, "s", "([a-z]+)([0-9]+)([a-z]+)", "$1-<$2>-$3")])
-    assert res["lines"] == ["abc-<123>-def"]
-
-def test_exhash_substitute_rust_whole_match():
-    text = "abc123def\n"
-    addr = lnhash(1, "abc123def")
-    res = exhash(text, [(addr, "s", "[0-9]+", "[$0]")])
-    assert res["lines"] == ["abc[123]def"]
-
-def test_exhash_substitute_rust_named_capture_groups():
-    text = "abc123def\n"
-    addr = lnhash(1, "abc123def")
-    res = exhash(text, [(addr, "s", "(?P<head>[a-z]+)(?P<num>[0-9]+)(?P<tail>[a-z]+)", "${head}<${num}>${tail}")])
-    assert res["lines"] == ["abc<123>def"]
-
-def test_exhash_substitute_preserves_pattern_escapes():
-    text = "abc123def\n"
-    addr = lnhash(1, "abc123def")
-    res = exhash(text, [(addr, "s", r"\d+", "X")])
-    assert res["lines"] == ["abcXdef"]
+@pytest.mark.parametrize('pattern,repl,expected', [
+    ('([a-z]+)([0-9]+)([a-z]+)', '$1-<$2>-$3', 'abc-<123>-def'),
+    ('[0-9]+', '[$0]', 'abc[123]def'),
+    ('(?P<head>[a-z]+)(?P<num>[0-9]+)(?P<tail>[a-z]+)', '${head}<${num}>${tail}', 'abc<123>def'),
+    (r'\d+', 'X', 'abcXdef'),
+])
+def test_exhash_substitute_groups(pattern, repl, expected):
+    assert exhash('abc123def\n', [('%', 's', pattern, repl)])['lines']==[expected]
 
 def test_exhash_transliterate_range():
     text = "abc\ncab\n"
@@ -178,13 +163,6 @@ def test_exhash_text_payload_newline_starts_with_blank_line():
     addr = lnhash(1, "a")
     res = exhash(text, [(addr, "a", "\nx")])
     assert res["lines"] == ["a", "", "x", "b"]
-
-
-def test_exhash_tuple_payload_command():
-    text = "a\nb\n"
-    addr = lnhash(1, "a")
-    res = exhash(text, [(addr, "a", "x\ny")])
-    assert res["lines"] == ["a", "x", "y", "b"]
 
 def test_exhash_insert():
     text = "a\nb\n"
@@ -366,11 +344,11 @@ def test_file_exhash_unicode_separator_noop(tmp_path, separator):
     assert file_exhash(f) == "none: No changes."
     assert f.read_text() == text
 
-def test_file_exhash_inplace(tmp_path):
+def test_file_exhash_writes_by_default(tmp_path):
     f = tmp_path / "test.txt"
     f.write_text("foo\nbar\n")
     addr = lnhash(1, "foo")
-    diff = file_exhash(str(f), (addr, "s", "foo", "baz"), inplace=True)
+    diff = file_exhash(str(f), (addr, "s", "foo", "baz"))
     assert isinstance(diff, str)
     assert repr(diff) == str(diff)
     assert "+{}baz".format(lnhash(1, "baz")) in diff
@@ -397,24 +375,6 @@ def test_file_exhash_returns_file_set_result(tmp_path):
     assert f"+++ {f}" in diff
     assert f"+{lnhash(1, 'baz')}baz" in diff
     assert str(diff) in repr(res) and str(diff) in repr(res[str(f)])  # bare display shows the diff
-
-
-def test_file_exhash_writes_by_default(tmp_path):
-    f = tmp_path / "test.txt"
-    f.write_text("foo\nbar\n")
-    diff = file_exhash(str(f), (lnhash(1, "foo"), "s", "foo", "baz"))
-    assert isinstance(diff, str) and f"+{lnhash(1, 'baz')}baz" in diff
-    assert f.read_text() == "baz\nbar\n"
-
-
-
-def test_file_exhash_accepts_variadic_commands(tmp_path):
-    f = tmp_path / "test.txt"
-    f.write_text("foo\nbar\n")
-    addr = lnhash(1, "foo")
-    diff = file_exhash(str(f), (addr, "s", "foo", "baz"), inplace=True)
-    assert f.read_text() == "baz\nbar\n"
-    assert f"+{lnhash(1, 'baz')}baz" in diff
 
 def test_file_exhash_call_start_hashes_and_transfer_invalidation(tmp_path):
     a, b = tmp_path/"a.txt", tmp_path/"b.txt"

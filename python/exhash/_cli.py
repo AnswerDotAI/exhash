@@ -3,9 +3,7 @@ import re, sys
 from pathlib import Path
 from fastcore.script import call_parse
 
-from .exhash import exhash_argv as _exhash_argv, lnhashview as _lnhashview, edit_file_argv as _edit_file_argv, edit_cell_argv as _edit_cell_argv
-
-_ADDR_RE = re.compile(r'(?:\$|%|\d+\|[A-Za-z0-9_-]{2}\|)')
+from .exhash import _needs_stdin, exhash_argv as _exhash_argv, lnhashview as _lnhashview, edit_file_argv as _edit_file_argv, edit_cell_argv as _edit_cell_argv
 
 EXHASH_USAGE = """\
 Usage: exhash [-h] [--dry-run] [--stdin] [--sw N] <file|-> [commands...]
@@ -56,55 +54,40 @@ def _read_text_or_die(path):
     try: return data.decode("utf-8")
     except UnicodeDecodeError: _die("error: non-UTF8 file rejected")
 
-def _needs_text_block(cmd):
-    "True if `cmd` is an a/i/c command with no inline text (so it reads a stdin block)."
-    m = _ADDR_RE.match(cmd)
-    if not m: return False
-    rest = cmd[m.end():]
-    if rest.startswith(","):
-        m2 = _ADDR_RE.match(rest[1:])
-        if m2: rest = rest[1 + m2.end():]
-    return rest[:1] in ("a", "i", "c") and rest[1:] == ""
-
-
-def exhash_main(argv=None):
-    "Entry point for the `exhash` console script."
-    argv = list(sys.argv[1:] if argv is None else argv)
+def _edit(argv, cell):
+    usage = EXHASH_CELL_USAGE if cell else EXHASH_USAGE
+    args = list(sys.argv[1:] if argv is None else argv)
     dry_run = stdin_mode = False
-    sw, i = 4, 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--dry-run":
-            dry_run = True
-            i += 1
-        elif a == "--stdin":
-            stdin_mode = True
-            i += 1
-        elif a == "--sw":
-            if i + 1 >= len(argv): _die("error: --sw requires an integer argument", 2)
-            try: sw = int(argv[i + 1])
-            except ValueError: _die(f"error: invalid --sw value {argv[i + 1]!r}", 2)
-            i += 2
-        elif a in ("-h", "--help"):
-            print(EXHASH_USAGE, file=sys.stderr)
-            return
-        elif a.startswith("-") and len(a) > 1: _die(f"error: unknown flag {a}\n{EXHASH_USAGE}", 2)
-        else: break
-    if i >= len(argv): _die(EXHASH_USAGE, 2)
-    file, cmds = argv[i], argv[i + 1:]
+    sw = 4
+    while args and args[0].startswith('-') and args[0]!='-':
+        flag = args.pop(0)
+        if flag=='--dry-run': dry_run = True
+        elif flag=='--stdin' and not cell: stdin_mode = True
+        elif flag=='--sw':
+            if not args: _die("error: --sw requires an integer argument", 2)
+            value = args.pop(0)
+            try: sw = int(value)
+            except ValueError: _die(f"error: invalid --sw value {value!r}", 2)
+        elif flag in ('-h', '--help'): return print(usage, file=sys.stderr)
+        else: _die(f"error: unknown flag {flag}\n{usage}", 2)
 
-    if stdin_mode:
-        if file != "-": _die(f"error: with --stdin, file must be '-' (got '{file}')", 2)
-        text = sys.stdin.read()
-        try: res = _exhash_argv(text, cmds, "", sw)
-        except ValueError as e: _die(f"error: {e}\nnote: commands requiring text blocks (a/i/c) are not supported with --stdin", 2)
-        for h, line in zip(res.hashes, res.lines): print(f"{h}{line}")
-        return
+    n = 2 if cell else 1
+    if len(args)<n: _die(usage, 2)
+    target,cmds = args[:n],args[n:]
+    try:
+        need = _needs_stdin(cmds)
+        if stdin_mode:
+            if target[0]!='-': _die(f"error: with --stdin, file must be '-' (got '{target[0]}')", 2)
+            if need: _die("error: commands requiring text blocks (a/i/c) are not supported with --stdin", 2)
+            res = _exhash_argv(sys.stdin.read(), cmds, "", sw)
+            for h,line in zip(res.hashes, res.lines): print(f"{h}{line}")
+        else:
+            edit = _edit_cell_argv if cell else _edit_file_argv
+            res = edit(*target, cmds, sys.stdin.read() if need else "", sw, not dry_run)
+            sys.stdout.write(str(res))
+    except (ValueError, KeyError, OSError, OverflowError) as e: _die(f"error: {e}", 2)
 
-    text_block = sys.stdin.read() if (not sys.stdin.isatty() or any(_needs_text_block(c) for c in cmds)) else ""
-    try: res = _edit_file_argv(file, cmds, text_block, sw, not dry_run)
-    except (ValueError, OSError) as e: _die(f"error: {e}", 2)
-    sys.stdout.write(str(res))
+def exhash_main(argv=None): return _edit(argv, False)
 
 
 def lnhashview_main(argv=None):
@@ -140,29 +123,7 @@ def lnhashview_cell_main(
     except Exception as e: _die(f"error: {e}")
 
 
-def exhash_cell_main(argv=None):
-    "Entry point for the `exhash-cell` console script."
-    argv = list(sys.argv[1:] if argv is None else argv)
-    dry_run, sw, i = False, 4, 0
-    while i < len(argv):
-        a = argv[i]
-        if a == '--dry-run': dry_run, i = True, i+1
-        elif a == '--sw':
-            if i+1 >= len(argv): _die("error: --sw requires an integer argument", 2)
-            try: sw = int(argv[i+1])
-            except ValueError: _die(f"error: invalid --sw value {argv[i+1]!r}", 2)
-            i += 2
-        elif a in ('-h', '--help'):
-            print(EXHASH_CELL_USAGE, file=sys.stderr)
-            return
-        elif a.startswith('-') and len(a) > 1: _die(f"error: unknown flag {a}\n{EXHASH_CELL_USAGE}", 2)
-        else: break
-    if len(argv)-i < 2: _die(EXHASH_CELL_USAGE, 2)
-    file, cell_id, cmds = argv[i], argv[i+1], argv[i+2:]
-    text_block = sys.stdin.read() if any(_needs_text_block(c) for c in cmds) else ""
-    try: res = _edit_cell_argv(file, cell_id, cmds, text_block, sw, not dry_run)
-    except Exception as e: _die(f"error: {e}", 2)
-    sys.stdout.write(str(res))
+def exhash_cell_main(argv=None): return _edit(argv, True)
 
 
 def _open_doc(src):
