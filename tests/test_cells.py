@@ -95,6 +95,8 @@ def test_exhash_cell_cli_dry_run_then_write(tmp_path, capsys):
     exhash_cell_main([str(p), 'aaaa', cmd])
     assert json.loads(p.read_text())['cells'][0]['source'] == 'x=2'
     assert 'x=2' in capsys.readouterr().out
+    subprocess.run(['exhash-cell', str(p), 'aaaa', '%g/x/c'], input='kept\n', text=True, check=True)
+    assert json.loads(p.read_text())['cells'][0]['source']=='kept'
 
 
 def test_exhash_cell_cli_help(capsys):

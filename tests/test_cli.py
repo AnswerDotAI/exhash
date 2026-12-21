@@ -167,6 +167,7 @@ def test_stdin_mode_edits_and_prints_full_file():
     out = run(["--stdin", "-", f"{lnhash(1, 'foo')}s/foo/baz/"], input="foo\nbar\n")
     assert out.returncode == 0
     assert out.stdout == f'{lnhash(1, "baz")}baz\n{lnhash(2, "bar")}bar\n'
+    assert run(['--stdin', '-', '%c'], input='foo\n').returncode == 2
 
 def test_tilde_expansion(tmp_path):
     import os, subprocess

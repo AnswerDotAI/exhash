@@ -1,6 +1,6 @@
 r"""Hierarchical document outlines: `Section` trees with verified `addr.|lnhash` addresses, links by number, and `open_doc`.
 
-`open_doc` parses Markdown files, source code files (via tree-sitter), notebooks, URLs, or raw text into a `Section` tree. Each section carries a verified address token (`addr.|start_lnhash,end_lnhash`) accepted by both `view` and `file_exhash`. Invalid or stale tokens raise `ValueError`, missing or ambiguous `find` headings raise `KeyError`, and out-of-range link numbers raise `IndexError`.
+`open_doc` parses Markdown files, source code files (via tree-sitter), notebooks, directories, URLs, or raw text into a `Section` tree. Each section carries a verified address token (`addr.|start_lnhash,end_lnhash`) accepted by both `view` and `file_exhash`. Invalid or stale tokens raise `ValueError`, missing or ambiguous `find` headings raise `KeyError`, and out-of-range link numbers raise `IndexError`.
 
 ```{python}
 d = open_doc("# Intro\n\nHello\n\n## Next\n\nWorld\n")
@@ -13,11 +13,13 @@ assert d.find("Next").title == "Next"
 from __future__ import annotations
 
 import json, re
-from collections import Counter
+from collections import Counter, defaultdict
+from bisect import bisect_right
+from functools import cached_property
 from pathlib import Path
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import quote, unquote, urldefrag, urljoin
 from warnings import warn
-from fastcore.basics import store_attr, humanize, PrettyString
+from fastcore.basics import store_attr, humanize, PrettyString, groupby
 from fastcore.nbio import dir_tag
 from fastcore.xtras import md_blocks
 from .exhash import md_scan as _md_scan, code_scan as _code_scan
@@ -40,16 +42,16 @@ def _row(prefix, preview, width=MAXLEN):
 
 
 def open_doc(
-    src:str|Path|dict=None, # `Path`: a file to read (expands `~`); `https?://` str: a URL to fetch; any other str (or notebook dict): the text itself
+    src:str|Path|dict=None, # `Path`: a file or directory to read (expands `~`); `https?://` str: a URL to fetch; any other str (or notebook dict): the text itself
     rm_fenced=True, # Ignore headings inside fenced code blocks?
-    fname:str=None, # File name to open (expands `~`), as an alternative to passing a `Path` as `src`
+    fname:str=None, # File or directory name to open (expands `~`), as an alternative to passing a `Path` as `src`
     lang:str=None, # Optional file extension or language for in-memory text (e.g. `'py'`, `'rs'`, `'js'`, `'zig'`, `'swift'`, `'ipynb'`)
 ):
-    """Open a file, URL, or text as a `Section` tree for hierarchical reading and verified edit addresses.
+    """Open a file, directory, URL, or text as a `Section` tree for hierarchical reading and verified edit addresses.
 
     Always open a file with `open_doc` before you read or search it, and always first display the result bare to see its outline: the bare object as the cell's last expression, with no `paths()`, slicing or `print`. Then read the sections you need with one `view` call, passing the section number and first line address that start each listing row, as in `d.view('1.2.|12|Py|', '1.4.|30|Xk|')`. Index into a large section, as in `d[1][3]`, to see its own outline. `d.search(pat)` finds a pattern within the file and gives the section token of each hit. Use `rg` for searches across files.
 
-    Pass a file with `fname=` or a `Path` as `src` (retained for `refresh()` and edits), a URL as an `https?://` string, or held text as any other string (with optional `lang=` for code or notebooks). Trees use Markdown headings, tree-sitter definitions for code files (py/js/ts/tsx/rs/zig/swift), or notebook heading cells.
+    Pass a file or directory with `fname=` or a `Path` as `src` (retained for `refresh()` and edits), a URL as an `https?://` string, or held text as any other string (with optional `lang=` for code or notebooks). Trees use Markdown headings, tree-sitter definitions for code files (py/js/ts/tsx/rs/zig/swift), notebook heading cells, or (for directories) a `.gitignore`-aware subdirectory index whose numbered links open each file with `d.open(n)`.
 
     Listing rows are `token title [size] preview`; code previews start with the definition/signature instead of a title. Newlines display as ¶ and links as `[text][n]`.
 
@@ -62,6 +64,7 @@ def open_doc(
     if fname: src = Path(fname)
     if isinstance(src, Path):
         path = src.expanduser()
+        if path.is_dir(): return _parse_dir(path)
         if path.suffix == '.ipynb': return _parse_nb(path)
         lg = _resolve_lang(path.suffix)
         text = path.read_text()
@@ -80,41 +83,46 @@ def open_doc(
     return _parse_md(src, rm_fenced)
 
 
+def _lines(src):
+    # Match Rust str::lines: Unicode separators are line content, not line breaks.
+    return src.replace('\r\n','\n').removesuffix('\n').split('\n') if src else []
+
 class Section(_Verbatim, dict):
     "One document section: numbered child sections, source span, and a verified address"
     title,addr,show_title = '','',True
     def __init__(self, src:str="", start_line:int=1):
         super().__init__()
         self.src,self.start_line = src,start_line
+        self.root,self._links = self,()
+        self._lines = _lines(src)
 
     @property
     def end_line(self):
         "Document-absolute 1-based line number of this section's last line."
-        return self.start_line + len(self.src.splitlines()) - 1
+        return self.start_line + len(self._lines) - 1
 
     @property
     def token(self):
         "The verified address `addr.|start_lnhash,end_lnhash`, as shown in listings; the root's is `.|...`"
-        lines = self.src.splitlines() or ['']
+        lines = self._lines or ['']
         return f'{self.addr}.|{_lnhash(self.start_line, lines[0])},{_lnhash(self.end_line, lines[-1])}'
+
+    @cached_property
+    def _rendered(self):
+        if not self.root._links: return self._lines
+        links = self.root._by_line
+        return [_numbered(line, links[i]) if i in links else line for i,line in enumerate(self._lines,self.start_line)]
 
     @property
     def text(self):
         "Section Markdown, with each parsed inline link rendered as `[text][n]`."
-        links = getattr(getattr(self, 'root', None), '_links', None)
-        if not links: return self.src
-        res = []
-        for i,line in enumerate(self.src.splitlines()):
-            here = [l for l in links if l.line == self.start_line+i]
-            if here: line = _numbered(line, here)
-            res.append(line)
-        return '\n'.join(res)
+        return '\n'.join(self._rendered) if self.root._links else self.src
 
     def preview(self, maxlen:int=MAXLEN)->str:
         "This section's own body before any subsection, one ¶-joined truncated line; the heading line is omitted where the listing row already shows the title"
         head = 1 if self.title and self.show_title else 0
         end = min((c.start_line for c in self.values()), default=self.end_line+1) - self.start_line
-        return _preview('\n'.join(self.text.splitlines()[head:end]), maxlen)
+        return _preview('\n'.join(self._rendered[head:end]), maxlen)
 
     def _walk(self):
         for node in self.values():
@@ -146,7 +154,7 @@ class Section(_Verbatim, dict):
         m = re.fullmatch(r'(\d+)\|([A-Za-z0-9_-]{2})\|.*', rest)
         if not m: raise ValueError(f"Section addresses come from the listing - copy the token, e.g. '1.2.|12|Py|' (got {addr}|{rest})")
         lineno,h = int(m[1]),m[2]
-        head = self.src.splitlines()[0] if self.src else ''
+        head = self._lines[0] if self.src else ''
         if lineno != self.start_line or h != _line_hash(head):
             raise ValueError(f'Stale address for section {addr}: expected {_lnhash(self.start_line, head)}, got {lineno}|{h}| - re-view and copy a fresh token')
 
@@ -165,18 +173,20 @@ class Section(_Verbatim, dict):
         """
         try: r = re.compile(pat, re.IGNORECASE)
         except re.error: r = re.compile(re.escape(pat), re.IGNORECASE)
-        subtree = [self, *self._walk()]
+        owners = [self]*len(self._lines)
+        for node in self._walk():
+            start = node.start_line-self.start_line
+            owners[start:start+len(node._lines)] = [node]*len(node._lines)
         hits = SearchHits()
-        text = self.text.splitlines()
-        for i,line in enumerate(self.src.splitlines()):
+        for i,line in enumerate(self._lines):
             if not r.search(line): continue
-            ln = self.start_line + i
-            own = max((n for n in subtree if n.start_line <= ln <= n.end_line), key=lambda n: (n.start_line, len(n.addr)))
-            preview = _preview('\n'.join(text[i:own.end_line-self.start_line+1]))
-            hits.append(SearchHit(own, own._line_address(ln), preview))
+            ln = self.start_line+i
+            own = owners[i]
+            preview = _preview('\n'.join(self._rendered[i:own.end_line-self.start_line+1]))
+            hits.append(SearchHit(own, self._line_address(ln, line), preview))
         return hits
 
-    def _line_address(self, lineno): return _lnhash(lineno, self.src.splitlines()[lineno-self.start_line])
+    def _line_address(self, lineno, line): return _lnhash(lineno, line)
 
     def links(self, pat=''):
         "This section's `Link` rows, numbered document-wide, filtered by case-insensitive regex `pat` over text, target, and tail."
@@ -195,8 +205,8 @@ class Section(_Verbatim, dict):
         if not re.match(r'https?://', url):
             if base is None: raise ValueError(f'{url!r} is relative and this document has no `base`')
             if isinstance(base, Path):
-                path = urldefrag(url).url
-                return open_doc(base.parent/path if path else base)
+                path = unquote(urldefrag(url).url)
+                return open_doc((base if base.is_dir() else base.parent)/path if path else base)
             url = urljoin(str(base), url)
         return open_doc(url)
 
@@ -210,12 +220,12 @@ class Section(_Verbatim, dict):
     ):
         "Rendered text, links as `[text][n]`; `nums`/`lnhashs` instead show stored lines with edit-ready addresses; `tokens` views those sections, each under a `# token` header when more than one"
         if tokens: return _SectionViews([self.at(t) for t in tokens], tokens, nums, lnhashs)
-        if nums or lnhashs: return PrettyString(self._addressed(nums, lnhashs))
+        if nums or lnhashs: return PrettyString(self._addressed(lnhashs))
         return PrettyString(self.text)
 
-    def _addressed(self, nums, lnhashs):
+    def _addressed(self, lnhashs):
         "Stored lines prefixed with `lineno: ` addresses, or `lineno|hash|` when `lnhashs`"
-        lines = self.src.splitlines()
+        lines = self._lines
         if lnhashs: return '\n'.join(_lnhash(self.start_line+i, l)+l for i,l in enumerate(lines))
         return '\n'.join(f'{self.start_line+i}: {l}' for i,l in enumerate(lines))
 
@@ -307,21 +317,19 @@ _LANGS = dict(py='python', js='javascript', mjs='javascript', cjs='javascript', 
 def _build(text, rows, links=(), base=None, cls=None):
     "Build a `Section` tree from preorder `(level, title, start_line, end_line)` rows"
     cls = cls or Section
-    lines = text.splitlines()
     root = cls(text)
-    root.root,root.base,root.path = root,base,None
+    root.base,root.path = base,None
     root._links = [Link(*l) for l in links]
-    stack,levels = [root],[0]
+    root._by_line = groupby(root._links, lambda l:l.line)
+    stack = [(0,root)]
     for level,title,start,end in rows:
-        while len(stack) > 1 and levels[-1] >= level:
-            stack.pop()
-            levels.pop()
-        parent,k = stack[-1],len(stack[-1])+1
-        parent[k] = node = cls('\n'.join(lines[start-1:end]), start)
+        while stack[-1][0] >= level: stack.pop()
+        parent = stack[-1][1]
+        k = len(parent)+1
+        parent[k] = node = cls('\n'.join(root._lines[start-1:end]), start)
         node.root,node.title = root,title
         node.addr = f'{parent.addr}.{k}' if parent.addr else str(k)
-        stack.append(node)
-        levels.append(level)
+        stack.append((level,node))
     return root
 
 _BASE_URL_RE = re.compile(r'(?i)^Base URL:\s*(https?://\S+)\s*$')
@@ -341,6 +349,38 @@ def _parse_md(text, rm_fenced=True, base=None):
     return _build(text, headings, links, _base_url(text) or base)
 
 
+def _parse_dir(path):
+    "Build a Markdown directory-index `Section` tree for `path` via `rgapi.fd`."
+    from rgapi import fd
+    root = path.resolve()
+    by_dir = defaultdict(list)
+    for p in fd(root=root):
+        rel = p.relative_to(root)
+        try: sz = humanize(p.stat().st_size)
+        except OSError: sz = ''
+        by_dir[rel.parent.parts].append((rel, sz))
+    dirs = set(by_dir)
+    for parts in list(dirs):
+        for i in range(1, min(len(parts), 5)): dirs.add(parts[:i])
+    title = (path.name if path.name not in ('', '.', '..') else root.name) or str(root)
+    lines = [f'# {title}']
+    def _emit(items):
+        items = sorted(items, key=lambda o: (0 if o[0].name.lower().startswith('readme') else 1, o[0].name.lower()))
+        if items: lines.append('')
+        for rel,sz in items:
+            p = rel.as_posix()
+            lines.append(f'- [{p}]({quote(p, safe="/")})' + (f': {sz}' if sz else ''))
+    _emit(by_dir.get((), ()))
+    for parts in sorted(d for d in dirs if d):
+        lv = min(len(parts) + 1, 6)
+        hdr = '/'.join(parts[4:]) if len(parts) > 5 else parts[-1]
+        lines.extend(['', f"{'#' * lv} {hdr}"])
+        _emit(by_dir.get(parts, ()))
+    res = _parse_md('\n'.join(lines) + '\n', rm_fenced=False, base=path)
+    res.path = path
+    return res
+
+
 class _NbSection(Section):
     "A notebook section: md-cell headings over cells; `cells` holds `(cell_id, cell_type, source, tag)` rows"
     cell_id,cells = '',()
@@ -348,60 +388,56 @@ class _NbSection(Section):
     @property
     def token(self):
         "The verified address `addr.|headingcellid|headinghash|`, as shown in listings"
-        lines = self.src.splitlines() or ['']
+        lines = self._lines or ['']
         return f'{self.addr}.|{self.cell_id}|{_line_hash(lines[0])}|'
 
     def _verify(self, addr, rest):
-        m = re.fullmatch(r'([\w-]+)\|([A-Za-z0-9_-]{2})\|', rest)
-        if not m: raise ValueError(f"Section addresses come from the listing - copy the token, e.g. '1.2.|ab12cd34|86|' (got {addr}|{rest})")
-        head = self.src.splitlines()[0] if self.src else ''
-        if m[1] != self.cell_id or m[2] != _line_hash(head):
-            raise ValueError(f'Stale address for section {addr}: expected {self.cell_id}|{_line_hash(head)}| - re-view and copy a fresh token')
+        if f'{addr}|{rest}' != self.token:
+            raise ValueError(f'Stale address for section {addr}: expected {self.token} - re-view and copy a fresh token')
 
-    def _addressed(self, nums, lnhashs):
-        "Stored cell sources under `# cell <id>` headers (with metadata directives), as `cellid:lineno: ` or `cellid:lineno|hash|` rows"
-        res = []
-        for cid,_,src,tag in self.cells:
-            res.append(f'# cell {cid} {tag}' if tag else f'# cell {cid}')
-            for i,l in enumerate(src.splitlines()): res.append(f'{cid}:{_lnhash(i+1, l)}{l}' if lnhashs else f'{cid}:{i+1}: {l}')
-        return '\n'.join(res)
+    def _addressed(self, lnhashs):
+        def addressed(cid, _, src, tag):
+            yield f'# cell {cid} {tag}' if tag else f'# cell {cid}'
+            for i,line in enumerate(_lines(src), 1):
+                addr = _lnhash(i,line) if lnhashs else f'{i}: '
+                yield f'{cid}:{addr}{line}'
+        return '\n'.join(row for cell in self.cells for row in addressed(*cell))
 
-    def _line_address(self, lineno):
-        for cid,_,src,_ in self.root.cells:
-            lines = src.splitlines() or ['']
-            if lineno <= len(lines): return f'{cid}:{_lnhash(lineno, lines[lineno-1])}'
-            lineno -= len(lines)
+    def _line_address(self, lineno, line):
+        starts = self.root._starts
+        i = bisect_right(starts, lineno)-1
+        return f'{self.root.cells[i][0]}:{_lnhash(lineno-starts[i]+1, line)}'
 
 
-def _parse_nb(src, base=None):
-    "Build an `_NbSection` tree from an ipynb path, JSON string, or notebook dict: md-cell headings over cells"
-    def _cell_text(c): return c["source"] if isinstance(c["source"], str) else "".join(c["source"])
+def _parse_nb(src):
+    "Build an outline with virtual file lines mapped back to their cells."
     path = src.expanduser() if isinstance(src, Path) else None
-    nb = json.loads(path.read_text()) if path else (json.loads(src) if isinstance(src, str) else src)
-    cells = [(c.get('id',''), c['cell_type'], _cell_text(c).rstrip('\n'), dir_tag(c.get('metadata'))) for c in nb['cells']]
-    offs,off = [],0
-    for _,_,t,_ in cells:
-        offs.append(off)
-        off += len(t.splitlines()) or 1
-    total = off
-    heads,links = [],[]
-    for (cid,ctype,t,_),o in zip(cells, offs):
+    if path: src = path.read_text()
+    nb = json.loads(src) if isinstance(src, str) else src
+    cells,starts,lines,heads,links = [],[],[],[],[]
+    for c in nb['cells']:
+        cid,ctype = c.get('id',''),c['cell_type']
+        text = c['source'] if isinstance(c['source'], str) else ''.join(c['source'])
+        text = text.replace('\r\n', '\n').rstrip('\n')
+        cells.append((cid, ctype, text, dir_tag(c.get('metadata'))))
+        offset = len(lines)
+        starts.append(offset+1)
+        lines.extend(text.split('\n'))
         if ctype != 'markdown': continue
-        hs,ls = _md_scan(t, True)
-        heads += [(lv, title, o+s) for lv,title,s,_ in hs]
-        links += [(len(links)+1+i, txt, url, tail, o+line) for i,(_,txt,url,tail,line) in enumerate(ls)]
-    vtext = '\n'.join('\n'.join(t.splitlines() or ['']) for _,_,t,_ in cells)
-    vlines = vtext.split('\n') if cells else []
+        hs,ls = _md_scan(text, True)
+        heads.extend((lv,title,offset+s) for lv,title,s,_ in hs)
+        for _,txt,url,tail,n in ls: links.append((len(links)+1, txt, url, tail, offset+n))
     rows = []
     for i,(lv,title,start) in enumerate(heads):
-        end = next((s for l,_,s in heads[i+1:] if l <= lv), total + 1) - 1
-        while end > start and not vlines[end-1].strip(): end -= 1
+        end = next((heads[j][2]-1 for j in range(i+1,len(heads)) if heads[j][0]<=lv), len(lines))
+        while end > start and not lines[end-1].strip(): end -= 1
         rows.append((lv, title, start, end))
-    root = _build(vtext, rows, links, base=path if base is None else base, cls=_NbSection)
-    if path: root.path = path
-    for node in [root, *root._walk()]:
-        node.cells = [c for c,o in zip(cells, offs) if o < node.end_line and o + (len(c[2].splitlines()) or 1) >= node.start_line]
-        node.cell_id = next((c[0] for c,o in zip(cells, offs) if o < node.start_line <= o + (len(c[2].splitlines()) or 1)), cells[0][0] if cells else '')
+    root = _build('\n'.join(lines), rows, links, base=path, cls=_NbSection)
+    root.path,root.cells,root._starts = path,cells,starts
+    if cells: root.cell_id = cells[0][0]
+    for node in root._walk():
+        node.cells = cells[bisect_right(starts,node.start_line)-1:bisect_right(starts,node.end_line)]
+        node.cell_id = node.cells[0][0]
     return root
 
 

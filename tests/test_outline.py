@@ -92,6 +92,8 @@ def test_search():
     assert list(d.search('(unbalanced')) == []         # invalid regex: no raise, literal, no hits
     d2 = open_doc(LINKS_MD)
     assert len(d2.search('(install')) == 1             # invalid regex falls back to literal matching
+    doc = open_doc("a\u2028b\n# Exact\nhit")
+    assert doc.search('hit')[0].address == lnhash(3, 'hit')
 
 
 def test_search_hits_and_continuation():
@@ -299,6 +301,8 @@ def test_nb_outline():
     assert hits[0].section is fetch and hits[0].address == f'dddd4444:{lnhash(1, "def fetch(): pass")}'
     assert repr(fetch.search('def')) == repr(hits[:1])
     assert d.search('field')[0].address == f'eeee5555:{lnhash(3, "One line per field.")}'
+    legacy = open_doc(dict(cells=[dict(cell_type='markdown', source='# Weather')]))
+    assert legacy.view(legacy[1].token)[0] is legacy[1]
 
 
 SWIFT_SRC = '''import Foundation
@@ -342,3 +346,31 @@ def test_live_llms_txt():
     l = toc.links('subagent')[0]
     page = toc.open(l.n)
     assert len(page.paths()) > 3 and page.search('subagent')
+
+
+def test_dir_outline(tmp_path):
+    (tmp_path/'.git').mkdir()
+    for p, txt in [
+        ('.gitignore', 'ignored/\n*.tmp\n'), ('.hidden', 'secret'), ('ignored/skip.py', 'x = 1'), ('drop.tmp', 'tmp'),
+        ('README.md', '# Project\n\nOverview.\n'), ('a.py', 'def alpha(): pass\n'),
+        ('pkg/sub/mod.py', 'def inside(): return 1\n'), ('other/mod.py', 'def other(): return 2\n'),
+        ('other/README.md', '# Other\n'), ('docs/my file (1).md', '# Spaced\n\nBody.\n'),
+        ('a/b/c/d/e/f/deep.py', 'def deep(): pass\n'),
+    ]:
+        f = tmp_path/p; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(txt)
+    (tmp_path/'dangling.link').symlink_to(tmp_path/'nonexistent')
+
+    d = open_doc(tmp_path)
+    assert d.path == tmp_path and d.base == tmp_path
+    assert [l.txt for l in d.links()][:2] == ['README.md', 'a.py']
+    assert d.find('sub').addr.startswith(d.find('pkg').addr + '.')       # empty intermediate parent kept
+    assert d.find('e/f').src.startswith('###### e/f')                    # deep nesting capped at H6
+    assert [l.txt for l in d.links('mod\\.py')] == ['other/mod.py', 'pkg/sub/mod.py']
+    assert [l.txt for l in d.find('other').links()] == ['other/README.md', 'other/mod.py']
+    assert not d.links('skip|drop|hidden') and d.links('dangling')[0].tail == ''
+    assert d.open(d.links('pkg/sub/mod')[0].n).find('inside').title == 'inside'
+    assert d.open(d.links('my file')[0].n).find('Spaced').title == 'Spaced'
+    (tmp_path/'added.py').write_text('x = 1\n')
+    assert d.refresh().links('added.py')
+    empty = tmp_path/'empty'; empty.mkdir()
+    assert open_doc(empty)[1].title == 'empty' and not open_doc(empty).links()

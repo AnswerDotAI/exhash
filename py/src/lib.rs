@@ -19,15 +19,9 @@ fn pretty_string(py: Python<'_>, s: String) -> PyResult<Py<PyAny>> { Ok(py.impor
 #[derive(Clone)]
 struct EditResultPy {
     /// The resolved target of a result from `edit_files`; None for text, cell and CLI results
-    #[pyo3(get)] path: Option<String>,
-    #[pyo3(get)] cell: Option<String>,
-    #[pyo3(get)] lines: Vec<String>,
-    #[pyo3(get)] hashes: Vec<String>,
-    #[pyo3(get)] modified: Vec<usize>,
-    #[pyo3(get)] deleted: Vec<usize>,
-    #[pyo3(get)] origins: Vec<Option<usize>>,
-    #[pyo3(get)] printed: Vec<usize>,
-    #[pyo3(get)] original_text: String,
+    #[pyo3(get)] path: Option<String>, #[pyo3(get)] cell: Option<String>, #[pyo3(get)] lines: Vec<String>, #[pyo3(get)] hashes: Vec<String>, #[pyo3(get)]
+    modified: Vec<usize>, #[pyo3(get)] deleted: Vec<usize>, #[pyo3(get)] origins: Vec<Option<usize>>, #[pyo3(get)] printed: Vec<usize>, #[pyo3(get)]
+    original_text: String,
 }
 
 impl EditResultPy {
@@ -215,6 +209,11 @@ fn edit_cell(py: Python<'_>, path: &str, cell_id: &str, commands: Vec<Vec<PyFiel
     Ok(edit_result_py(None, None, r.original_text, r.result))
 }
 #[pyfunction]
+fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> {
+    let parsed = ::exhash::parse_commands_from_args(&cmds, &mut std::io::empty()).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(parsed.iter().filter_map(command_text_block).any(<[String]>::is_empty))
+}
+#[pyfunction]
 #[pyo3(signature = (path, cell_id, cmds, text_block="", sw=4, inplace=true))]
 fn edit_cell_argv(path: &str, cell_id: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
     let parsed = ::exhash::parse_commands_from_args(&cmds, &mut Cursor::new(text_block.as_bytes())).map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -236,6 +235,7 @@ fn exhash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(view_cells, m)?)?;
     m.add_function(wrap_pyfunction!(edit_files, m)?)?;
     m.add_function(wrap_pyfunction!(edit_cell, m)?)?;
+    m.add_function(wrap_pyfunction!(_needs_stdin, m)?)?;
     m.add_function(wrap_pyfunction!(edit_cell_argv, m)?)?;
     m.add_function(wrap_pyfunction!(edit_file_argv, m)?)?;
     m.add_class::<EditResultPy>()?;
