@@ -211,7 +211,7 @@ class Section(_Verbatim, dict):
 
     def refresh(self):
         "Fresh tree re-read from `path` (file-backed roots only)"
-        return open_doc(self.root.path)
+        return open_doc(self.root.path, rm_fenced=self.root._rm_fenced)
 
     def view(self, *tokens, # Section addresses from a listing, such as `1.2.|12|Py|` (see `at`); none: this section
         nums=False, # Prefix stored lines with document-absolute line numbers, `lineno: ` (`cellid:lineno: ` in notebooks)
@@ -313,11 +313,10 @@ def _numbered(line, links):
 
 _LANGS = dict(py='python', js='javascript', mjs='javascript', cjs='javascript', ts='typescript', tsx='tsx', rs='rust', zig='zig', swift='swift')
 
-def _build(text, rows, links=(), base=None, cls=None):
+def _build(text, rows, links=(), base=None, cls=Section, rm_fenced=True):
     "Build a `Section` tree from preorder `(level, title, start_line, end_line)` rows"
-    cls = cls or Section
     root = cls(text)
-    root.base,root.path = base,None
+    root.base,root.path,root._rm_fenced = base,None,rm_fenced
     root._links = [Link(*l) for l in links]
     root._by_line = groupby(root._links, lambda l:l.line)
     stack = [(0,root)]
@@ -334,7 +333,7 @@ def _build(text, rows, links=(), base=None, cls=None):
 def _parse_md(text, rm_fenced=True, base=None):
     "Build a `Section` tree from Markdown using the Rust scan"
     headings,links,declared = _md_scan(text, rm_fenced)
-    return _build(text, headings, links, declared or base)
+    return _build(text, headings, links, declared or base, rm_fenced=rm_fenced)
 
 
 def _parse_dir(path):

@@ -167,6 +167,7 @@ def test_file_backed(tmp_path):
     d = open_doc(p)
     assert d.path == p
     assert open_doc(fname=str(p)).path == p
+    assert open_doc(p, rm_fenced=False).refresh().links('fenced')
     sec = d.find('Reference')
     v = sec.view(lnhashs=True).splitlines()
     assert v[0] == lnhash(sec.start_line, '## Reference') + '## Reference'
