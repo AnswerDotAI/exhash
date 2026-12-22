@@ -51,9 +51,9 @@ def test_lnhashview_pads_line_numbers_for_shown_range():
     assert lines[1].startswith(lnhash(10, 'line 10'))
 
 def test_exhash_noop():
-    res = exhash("foo\nbar\n", [])
+    res = exhash("foo\r\nbar\r\n", [])
     assert res["lines"] == ["foo", "bar"]
-    assert '\n'.join(res["lines"]) == "foo\nbar"
+    assert res.text == "foo\r\nbar\r\n"
     assert res["modified"] == []
     assert res["deleted"] == []
 
@@ -205,7 +205,7 @@ def test_exhash_result_supports_dict_access():
     res = exhash(text, [(addr, "s", "foo", "baz")])
     assert res["lines"] == ["baz", "bar"]
     assert res["modified"] == [1]
-    assert res.lines == ["baz", "bar"]
+    assert res['text'] == "baz\nbar\n"
 
 def test_exhash_format_diff():
     text = "foo\nbar\n"
@@ -660,7 +660,7 @@ def test_file_exhash_groups_printed_targets_with_headers(tmp_path):
 
 def test_cell_exhash_print_only_returns_bare_view_and_writes_nothing(tmp_path):
     import json
-    nb = dict(cells=[dict(id="abc123", cell_type="code", source="x = 1\ny = 2\nz = 3", metadata={}),
+    nb = dict(cells=[dict(id="abc123", cell_type="code", source="x = 1\r\ny = 2\r\nz = 3", metadata={}),
         dict(id="def456", cell_type="code", source="a = 10\nb = 20", metadata={})],
         metadata={}, nbformat=4, nbformat_minor=5)
     p = tmp_path / "nb.ipynb"

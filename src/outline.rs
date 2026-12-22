@@ -4,7 +4,8 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static HEADING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.+?)\s*#*\s*$").unwrap());
-static FENCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+static FENCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})(.*)$").unwrap());
+static PREAMBLE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:##\s+|Base URL:\s*(https?://\S+)\s*$)").unwrap());
 static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\(([^)\s]+)\)").unwrap());
 
 /// One ATX heading: level, title, and the span of its section. Lines are 1-based; `end_line` is the last non-blank line before the next heading of the same or a higher level.
@@ -15,19 +16,27 @@ pub struct LinkRow { pub n: usize, pub txt: String, pub url: String, pub tail: S
 
 fn clean_tail(tail: &str) -> String { tail.trim().trim_start_matches(':').trim().to_string() }
 
-/// Scan Markdown into heading and link tables. With `rm_fenced`, backtick and tilde fenced blocks (and the fence lines themselves) are invisible to both.
-pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>) {
+/// Scan headings, links and the preamble's optional Base URL. Only headings and links can opt into fenced content.
+pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>, Option<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let mut headings: Vec<(usize, String, usize)> = Vec::new();
     let mut links: Vec<LinkRow> = Vec::new();
-    let mut fence: Option<char> = None;
+    let mut fence: Option<&str> = None;
+    let (mut preamble, mut base) = (true, None);
     for (i, line) in lines.iter().enumerate() {
+        let fenced = fence.is_some();
         if let Some(m) = FENCE_RE.captures(line) {
-            let marker = m[1].chars().next().unwrap();
-            match fence { Some(f) if f == marker => fence = None, None => fence = Some(marker), _ => {} }
-            if rm_fenced { continue; }
+            let marker = m.get(1).unwrap().as_str();
+            match fence {
+                Some(open) if marker.starts_with(open) && m[2].trim().is_empty() => fence = None,
+                None if !marker.starts_with('`') || !m[2].contains('`') => fence = Some(marker), _ => {}
+            }
         }
-        if fence.is_some() && rm_fenced { continue; }
+        if fenced || fence.is_some() { if rm_fenced { continue; } }
+        else if preamble && let Some(m) = PREAMBLE_RE.captures(line) {
+            base = m.get(1).map(|url| format!("{}/", url.as_str().trim_end_matches('/')));
+            preamble = false;
+        }
         if let Some(m) = HEADING_RE.captures(line) { headings.push((m[1].len(), m[2].to_string(), i)); }
         let ms: Vec<regex::Captures> = LINK_RE.captures_iter(line).filter(|c| {
             let start = c.get(0).unwrap().start();
@@ -45,7 +54,7 @@ pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>) {
         while end > *start + 1 && lines[end - 1].trim().is_empty() { end -= 1; }
         HeadingRow { level: *level, title: title.clone(), start_line: start + 1, end_line: end }
     }).collect();
-    (rows, links)
+    (rows, links, base)
 }
 
 use tree_sitter::{Language, Node, Parser};

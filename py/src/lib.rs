@@ -59,6 +59,9 @@ impl EditResultPy {
     #[getter]
     fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
 
+    #[getter]
+    fn text(&self) -> String { ::exhash::edited_text(&self.original_text, &self.lines) }
+
     #[pyo3(signature = (context=1, maxlen=None))]
     fn format_diff(&self, py: Python<'_>, context: usize, maxlen: Option<usize>) -> PyResult<Py<PyAny>> { pretty_string(py, self.diff_text(context, maxlen)) }
 
@@ -80,14 +83,10 @@ impl EditResultPy {
         format!("EditResult({} lines{note}){body}", self.lines.len())
     }
 
-    fn __getitem__(&self, py: Python<'_>, key: &str) -> PyResult<Py<PyAny>> {
+    fn __getitem__(slf: &Bound<'_, Self>, key: &str) -> PyResult<Py<PyAny>> {
         match key {
-            "lines" => Ok(self.lines.clone().into_pyobject(py)?.into_any().unbind()),
-            "hashes" => Ok(self.hashes.clone().into_pyobject(py)?.into_any().unbind()),
-            "modified" => Ok(self.modified.clone().into_pyobject(py)?.into_any().unbind()),
-            "deleted" => Ok(self.deleted.clone().into_pyobject(py)?.into_any().unbind()),
-            "origins" => Ok(self.origins.clone().into_pyobject(py)?.into_any().unbind()),
-            "printed" => Ok(self.printed.clone().into_pyobject(py)?.into_any().unbind()), _ => Err(pyo3::exceptions::PyKeyError::new_err(key.to_string()))
+            "text" | "lines" | "hashes" | "modified" | "deleted" | "origins" | "printed" => Ok(slf.getattr(key)?.unbind()),
+            _ => Err(pyo3::exceptions::PyKeyError::new_err(key.to_string())),
         }
     }
 }
@@ -108,13 +107,13 @@ fn lnhashview(text: &str, start: Option<usize>, end: Option<usize>) -> PyResult<
     guard("listing lines", || ::exhash::lnhashview(&lines, start, end))?.map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// Scan Markdown into `(headings, links)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line)`. Lines are 1-based.
+/// Scan Markdown into `(headings, links, base)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line)`. Lines are 1-based.
 #[pyfunction]
 #[pyo3(signature = (text, rm_fenced=true))]
-fn md_scan(text: &str, rm_fenced: bool) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>)> {
-    let (headings, links) = guard("scanning markdown", || ::exhash::scan_md(text, rm_fenced))?;
+fn md_scan(text: &str, rm_fenced: bool) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>, Option<String>)> {
+    let (headings, links, base) = guard("scanning markdown", || ::exhash::scan_md(text, rm_fenced))?;
     Ok((headings.into_iter().map(|h| (h.level, h.title, h.start_line, h.end_line)).collect(),
-        links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line)).collect()))
+        links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line)).collect(), base))
 }
 
 /// Scan source code into preorder `(level, title, start_line, end_line)` rows via tree-sitter; `level` is section nesting depth. Lines are 1-based.

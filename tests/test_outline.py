@@ -335,7 +335,9 @@ def test_base_url():
     from pathlib import Path
     from exhash.outline import _parse_md
     raw = '# Pkg\n\n```foo`bar\n\n```\nBase URL: http://bad/\n```\n\nBase URL: https://ex.org/docs\n\n## Mods\n\n- [Core](core.html.md)\n'
-    assert open_doc(raw).base == 'https://ex.org/docs/'
+    doc = open_doc(raw)
+    assert doc.base == 'https://ex.org/docs/'
+    assert doc[1][1].title == 'Mods' and doc.links()[0].txt == 'Core'
     assert _parse_md(raw, base=Path('llms.txt')).base == 'https://ex.org/docs/'
     assert open_doc('# T\n\n## S\n\nBase URL: https://late.example/\n').base is None
 

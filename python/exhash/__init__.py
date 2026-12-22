@@ -146,6 +146,7 @@ def exhash(
 
     Returns an `EditResult` with attributes (also accessible as dict keys):
 
+    - `text`: unchanged input verbatim, or edited lines joined with LF and the original final newline if any lines remain
     - `lines`: list of output lines
     - `hashes`: lnhash for each output line
     - `modified`: 1-based line numbers of modified or added lines

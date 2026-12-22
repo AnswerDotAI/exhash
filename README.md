@@ -278,6 +278,7 @@ The package registers `exhash.skill` as a pyskill exposing the primary Python AP
 
 `exhash()` returns an `EditResult` with attributes (also accessible via `res["key"]`):
 
+- `text`: the full result, including any final newline. A read-only command returns the original text exactly, even with CRLF line endings.
 - `lines`: list of output lines
 - `hashes`: lnhash for each output line
 - `modified`: 1-based line numbers of modified/added lines
