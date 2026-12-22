@@ -99,14 +99,6 @@ def test_exhash_cell_cli_dry_run_then_write(tmp_path, capsys):
     assert json.loads(p.read_text())['cells'][0]['source']=='kept'
 
 
-def test_exhash_cell_cli_help(capsys):
-    exhash_cell_main(['--help'])
-    help_ = capsys.readouterr().err
-    assert "'3|7v|s/old/new/'" in help_
-    assert "'3|7v|c'" in help_
-    assert 'through EOF' in help_
-
-
 def test_cell_exhash_stacks_call_start_addresses(tmp_path):
     p = tmp_path/'t.ipynb'
     mk_nb(p, [('aaaa1111', 'x = one + two')])

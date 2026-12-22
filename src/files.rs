@@ -132,6 +132,13 @@ fn output_text(lines: &[String], trailing_newline: bool) -> String {
     text
 }
 
+fn text_changed(original: &str, lines: &[String]) -> bool { original.lines().ne(lines.iter().map(String::as_str)) }
+
+/// Return unchanged input verbatim. Edited text uses LF and keeps the original final newline unless all lines were deleted.
+pub fn edited_text(original: &str, lines: &[String]) -> String {
+    if text_changed(original, lines) { output_text(lines, original.ends_with('\n')) } else { original.to_owned() }
+}
+
 // Match Python's universal-newline file reads without splitting Unicode content.
 fn read_text(path: impl AsRef<Path>) -> io::Result<String> { fs::read_to_string(path).map(|s| s.replace("\r\n", "\n").replace('\r', "\n")) }
 
@@ -168,7 +175,7 @@ pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<
 #[derive(Debug)]
 pub struct FileEdit { pub path: String, pub cell: Option<String>, pub original_text: String, pub result: EditResult }
 impl FileEdit {
-    pub fn changed(&self) -> bool { self.original_text.lines().ne(self.result.lines.iter().map(String::as_str)) }
+    pub fn changed(&self) -> bool { text_changed(&self.original_text, &self.result.lines) }
     fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
     /// `text` with the diff's `original`/`modified` headers replaced by this target's path.
     fn named(&self, text: String) -> String { text.replacen("--- original\n+++ modified\n", &format!("--- {0}\n+++ {0}\n", self.path), 1) }
@@ -292,7 +299,7 @@ pub(crate) fn edit_cell_with_writer(
     let text = cell_text(cell)?;
     let result = edit_text_with_sw(&text, commands, sw)?;
     let resolved_id = cell["id"].as_str().unwrap_or(id).to_owned();
-    let new = output_text(&result.lines, text.ends_with('\n'));
+    let new = edited_text(&text, &result.lines);
     let edit = FileEdit { path: format!("{path}:{resolved_id}"), cell: Some(resolved_id), original_text: text, result };
     if inplace && new != edit.original_text {
         journal([&edit])?;

@@ -21,7 +21,6 @@ from urllib.parse import quote, unquote, urldefrag, urljoin
 from warnings import warn
 from fastcore.basics import store_attr, humanize, PrettyString, groupby
 from fastcore.nbio import dir_tag
-from fastcore.xtras import md_blocks
 from .exhash import md_scan as _md_scan, code_scan as _code_scan
 from .exhash import lnhash as _lnhash, line_hash as _line_hash
 from . import MAXLEN, _Verbatim
@@ -332,21 +331,10 @@ def _build(text, rows, links=(), base=None, cls=None):
         stack.append((level,node))
     return root
 
-_BASE_URL_RE = re.compile(r'(?i)^Base URL:\s*(https?://\S+)\s*$')
-
-def _base_url(text):
-    "Declared `Base URL:` in the preamble before the first `## ` heading (outside fences), normalized with a trailing `/`"
-    for blk in md_blocks(text):
-        if blk.kind == 'fence': continue
-        for line in blk.lines:
-            if re.match(r'^##\s+', line): return None
-            if m := _BASE_URL_RE.match(line): return m.group(1).rstrip('/') + '/'
-    return None
-
 def _parse_md(text, rm_fenced=True, base=None):
     "Build a `Section` tree from Markdown using the Rust scan"
-    headings,links = _md_scan(text, rm_fenced)
-    return _build(text, headings, links, _base_url(text) or base)
+    headings,links,declared = _md_scan(text, rm_fenced)
+    return _build(text, headings, links, declared or base)
 
 
 def _parse_dir(path):
@@ -424,7 +412,7 @@ def _parse_nb(src):
         starts.append(offset+1)
         lines.extend(text.split('\n'))
         if ctype != 'markdown': continue
-        hs,ls = _md_scan(text, True)
+        hs,ls,_ = _md_scan(text, True)
         heads.extend((lv,title,offset+s) for lv,title,s,_ in hs)
         for _,txt,url,tail,n in ls: links.append((len(links)+1, txt, url, tail, offset+n))
     rows = []

@@ -1,13 +1,11 @@
 "Console-script entry points for exhash tools."
-import re, sys
+import argparse, re, sys
 from pathlib import Path
 from fastcore.script import call_parse
 
 from .exhash import _needs_stdin, exhash_argv as _exhash_argv, lnhashview as _lnhashview, edit_file_argv as _edit_file_argv, edit_cell_argv as _edit_cell_argv
 
 EXHASH_USAGE = """\
-Usage: exhash [-h] [--dry-run] [--stdin] [--sw N] <file|-> [commands...]
-
 Verified line-addressed file editor using lnhash addresses.
 
 ADDRESSING
@@ -21,21 +19,12 @@ COMMANDS
   d delete   a/i/c append/insert/change (inline text, or one text block read
   from stdin through EOF)   j join   m/t move/copy to dest   >/< indent/dedent
   sort   p print   g/pat/cmd, g!/pat/cmd, v/pat/cmd global
-
-OPTIONS
-  --dry-run  Show changes on stdout without writing
-  --sw N     Shift width for < and > (default 4)
-  --stdin    Read input from stdin (file must be '-'); outputs full file in lnhash
-             format. Text blocks (a/i/c) are not supported in this mode.
-  -h, --help Show this help
 """
 
 LNHASHVIEW_USAGE = ("Usage: lnhashview <file> [start_line [end_line]]\n\n"
     "Prints lines as: <lineno>|<hash>|<content>; start_line/end_line are 1-based inclusive.")
 
 EXHASH_CELL_USAGE = """\
-Usage: exhash-cell [-h] [--dry-run] [--sw N] <notebook> <cell-id> [commands...]
-
 Apply compact exhash commands to one notebook cell. Put the verified address and
 operation in one argument, for example '3|7v|s/old/new/' or '3|7v|d'.
 
@@ -55,37 +44,28 @@ def _read_text_or_die(path):
     except UnicodeDecodeError: _die("error: non-UTF8 file rejected")
 
 def _edit(argv, cell):
-    usage = EXHASH_CELL_USAGE if cell else EXHASH_USAGE
-    args = list(sys.argv[1:] if argv is None else argv)
-    dry_run = stdin_mode = False
-    sw = 4
-    while args and args[0].startswith('-') and args[0]!='-':
-        flag = args.pop(0)
-        if flag=='--dry-run': dry_run = True
-        elif flag=='--stdin' and not cell: stdin_mode = True
-        elif flag=='--sw':
-            if not args: _die("error: --sw requires an integer argument", 2)
-            value = args.pop(0)
-            try: sw = int(value)
-            except ValueError: _die(f"error: invalid --sw value {value!r}", 2)
-        elif flag in ('-h', '--help'): return print(usage, file=sys.stderr)
-        else: _die(f"error: unknown flag {flag}\n{usage}", 2)
-
-    n = 2 if cell else 1
-    if len(args)<n: _die(usage, 2)
-    target,cmds = args[:n],args[n:]
+    help_text = EXHASH_CELL_USAGE if cell else EXHASH_USAGE
+    p = argparse.ArgumentParser(description=help_text, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    p.add_argument('--dry-run', action='store_true', help='Show changes on stdout without writing')
+    p.add_argument('--sw', type=int, default=4, help='Shift width for < and > (default 4)')
+    if not cell: p.add_argument('--stdin', action='store_true', help="Read input from stdin (file must be '-') and print all lines with hashes")
+    p.add_argument('file')
+    if cell: p.add_argument('cell_id')
+    p.add_argument('commands', nargs='*')
+    a = p.parse_args(argv)
     try:
-        need = _needs_stdin(cmds)
-        if stdin_mode:
-            if target[0]!='-': _die(f"error: with --stdin, file must be '-' (got '{target[0]}')", 2)
-            if need: _die("error: commands requiring text blocks (a/i/c) are not supported with --stdin", 2)
-            res = _exhash_argv(sys.stdin.read(), cmds, "", sw)
+        need = _needs_stdin(a.commands)
+        if not cell and a.stdin:
+            if a.file!='-': p.error("with --stdin, file must be '-'")
+            if need: p.error('commands requiring text blocks (a/i/c) are not supported with --stdin')
+            res = _exhash_argv(sys.stdin.read(), a.commands, sw=a.sw)
             for h,line in zip(res.hashes, res.lines): print(f"{h}{line}")
         else:
             edit = _edit_cell_argv if cell else _edit_file_argv
-            res = edit(*target, cmds, sys.stdin.read() if need else "", sw, not dry_run)
+            target = (a.file,a.cell_id) if cell else (a.file,)
+            res = edit(*target, a.commands, sys.stdin.read() if need else "", a.sw, not a.dry_run)
             sys.stdout.write(str(res))
-    except (ValueError, KeyError, OSError, OverflowError) as e: _die(f"error: {e}", 2)
+    except (ValueError, KeyError, OSError, OverflowError) as e: p.error(str(e))
 
 def exhash_main(argv=None): return _edit(argv, False)
 
