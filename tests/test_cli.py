@@ -10,7 +10,7 @@ def runlv(args): return subprocess.run(["lnhashview", *args], input="", text=Tru
 def ctx(n, l): return f' {lnhash(n, l)}{l}'
 def add(n, l): return f'+{lnhash(n, l)}{l}'
 def dele(n, l): return f'-{lnhash(n, l)}{l}'
-def diff(body): return f"--- original\n+++ modified\n{body}"
+def diff(path, body): return f"--- {path}\n+++ {path}\n{body}"
 
 
 def test_lnhashview_basic_and_range(tmp_path):
@@ -32,7 +32,7 @@ def test_inplace_substitute(tmp_path):
     f.write_text("foo\nbar\n")
     out = run([str(f), f"{lnhash(1, 'foo')}s/foo/baz/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
+    assert out.stdout == diff(f, f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
     assert f.read_text() == "baz\nbar\n"
     link = tmp_path / "link.txt"
     link.symlink_to(f)
@@ -44,7 +44,7 @@ def test_inplace_transliterate(tmp_path):
     f.write_text("abc\ncab\n")
     out = run([str(f), f"{lnhash(1, 'abc')}y/abc/ABC/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f"{dele(1, 'abc')}\n{add(1, 'ABC')}\n{ctx(2, 'cab')}\n")
+    assert out.stdout == diff(f, f"{dele(1, 'abc')}\n{add(1, 'ABC')}\n{ctx(2, 'cab')}\n")
     assert f.read_text() == "ABC\ncab\n"
 
 def test_delimited_fields(tmp_path):
@@ -62,7 +62,7 @@ def test_dry_run_does_not_write(tmp_path):
     f.write_text("foo\nbar\n")
     out = run(["--dry-run", str(f), f"{lnhash(1, 'foo')}s/foo/baz/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
+    assert out.stdout == diff(f, f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
     assert f.read_text() == "foo\nbar\n"
 
 def test_custom_sw_option(tmp_path):
@@ -70,7 +70,7 @@ def test_custom_sw_option(tmp_path):
     f.write_text("a\n")
     out = run(["--sw", "2", str(f), f"{lnhash(1, 'a')}>1"])
     assert out.returncode == 0
-    assert out.stdout == diff(f"{dele(1, 'a')}\n{add(1, '  a')}\n")
+    assert out.stdout == diff(f, f"{dele(1, 'a')}\n{add(1, '  a')}\n")
     assert f.read_text() == "  a\n"
 
 def test_rejects_stale_lnhash(tmp_path):
@@ -105,7 +105,7 @@ def test_dollar_deletes_last_line(tmp_path):
     f.write_text("a\nb\nc\n")
     out = run([str(f), "$d"])
     assert out.returncode == 0
-    assert out.stdout == diff(f"{ctx(2, 'b')}\n{dele(3, 'c')}\n")
+    assert out.stdout == diff(f, f"{ctx(2, 'b')}\n{dele(3, 'c')}\n")
     assert f.read_text() == "a\nb\n"
 
 def test_move_to_last_line_destination(tmp_path):
@@ -147,7 +147,7 @@ def test_creates_missing_file_with_zero_append(tmp_path):
     f = tmp_path / "new.txt"
     out = run([str(f), "0|AA|a"], input="first line\n")
     assert out.returncode == 0
-    assert out.stdout == diff(f"{add(1, 'first line')}\n")
+    assert out.stdout == diff(f, f"{add(1, 'first line')}\n")
     assert f.read_text() == "first line\n"
 
 def test_multiline_stdin_is_literal(tmp_path):

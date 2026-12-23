@@ -270,14 +270,17 @@ def _nb(cells):
 
 
 def test_nb_outline():
-    d = open_doc(_nb([
-        ('aaaa1111', 'markdown', '# Weather\n\nFetch and report.'),
-        ('bbbb2222', 'code', 'import httpx'),
+    nb = _nb([
+        ('aaaa1111', 'markdown', '# Weather\n\n[Weather](weather.md)\n~~~\n## Example'),
+        ('bbbb2222', 'code', '# Helper [Skip](skip)\nimport httpx'),
         ('cccc3333', 'markdown', '## Fetching'),
         ('dddd4444', 'code', 'def fetch(): pass', {'nbdev': {'export': 'true'}}),
-        ('eeee5555', 'markdown', '## Reporting\n\nOne line per field.'),
+        ('eeee5555', 'markdown', '## Reporting\n\nOne line per field.\n[Report](report.md)'),
         ('ffff6666', 'code', 'def report(): pass'),
-    ]), lang='ipynb')
+    ])
+    d = open_doc(nb, lang='ipynb')
+    assert [l.txt for l in d.links()] == ['Weather', 'Report']
+    assert open_doc(nb, lang='ipynb', rm_fenced=False).find('Example').cell_id == 'aaaa1111'
     assert [f'{n.addr} {n.title}' for n in d.paths()] == ['1 Weather', '1.1 Fetching', '1.2 Reporting']
     fetch = d.find('Fetching')
     assert fetch.cell_id == 'cccc3333'

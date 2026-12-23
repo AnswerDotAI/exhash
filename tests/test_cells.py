@@ -82,7 +82,7 @@ def test_cell_exhash_writes_by_default(tmp_path):
     p = tmp_path/'t.ipynb'
     mk_nb(p, [('aaaa1111', 'x=1')])
     diff = cell_exhash(p, 'aaaa1111', (lnhash(1, "x=1"), "s", "1", "9"))
-    assert isinstance(diff, str) and 'x=9' in diff
+    assert isinstance(diff, str) and diff.startswith(f'--- {p}:aaaa1111\n') and 'x=9' in diff
     assert json.loads(p.read_text())['cells'][0]['source'] == 'x=9'   # written by default
 
 
