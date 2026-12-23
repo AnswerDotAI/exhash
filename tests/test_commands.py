@@ -204,6 +204,8 @@ def test_tuple_range_address_is_accepted():
     a1, a2 = lnhash(1, "foo"), lnhash(2, "bar")
     res = exhash(text, [(f"{a1},{a2}", "s", "foo\nbar", "replaced")])
     assert res["lines"] == ["replaced", "baz"]
+    assert res.deleted == [2]
+    assert f"-{a2}bar" in res.format_diff()
 
 def test_join_collapses_indented_next_line():
     res = exhash("hello\n    world\n", [(lnhash(1, "hello"), "j")])

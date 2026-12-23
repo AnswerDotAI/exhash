@@ -53,13 +53,9 @@ The `$` (last line) and `%` (whole file) address forms are resolved against the 
 A bare line number (`Address::Line`) also needs no hash. `build_command` accepts it only for `p`, or for `g`/`g!`/`v` with a `p` subcommand. `m` and `t` destinations reject it. In `files.rs`, a bare number counts as an address only when it ends the field or precedes `,`. This stops a cell ID that starts with a digit, such as `9f8e` in `nb.ipynb:9f8e:12`, from reading as line 9.
 `edit_text_with_sw` exposes configurable shift width for `<` and `>`; `edit_text` defaults to `sw=4`.
 In CLI and Python file-helper flows, a missing file is treated as empty input only when the parsed command set is valid against an empty buffer (for example `0|AA|a`); otherwise the original file-not-found error is preserved. Creating a file also creates its missing parent directories.
-Rust `edit_files` resolves optional `path:` and notebook-cell prefixes, loads every
-referenced buffer, and calls `edit_buffers_with_sw` once. Targets compare by the canonical path of the file each names, or by its absolute path where the file doesn't exist yet. Two spellings of one file load one buffer. Results report it by its first spelling. Rust owns validation,
-transfers, diffs, and file/notebook writes. Every command succeeds before writes
-begin, but this is not an atomic multi-file transaction: an OS write failure can
-leave earlier writes completed. Notebook source form, metadata, outputs, and
-trailing newlines are preserved; each notebook is read/written once. JSON uses
-arbitrary-precision numbers so unrelated notebook metadata cannot be rounded.
+Rust `edit_files` resolves `path:` and notebook-cell prefixes to buffer indices. It compares canonical paths for existing files and absolute paths for new ones. Two spellings of one target edit the same buffer and report the first spelling. Each buffer has its own `Engine`. Commands run in order in memory, including transfers between buffers.
+
+Every command succeeds before writes begin. An OS write failure can leave earlier writes completed. Each notebook is read and written at most once. The writer preserves notebook source form, metadata, outputs and trailing newlines. JSON uses arbitrary-precision numbers to avoid rounding unrelated notebook metadata.
 Python `file_exhash` and `cell_exhash` are thin adapters over this core.
 The Rust `notebook_text` export supplies the same sorted, one-space-indented JSON serialization to embedding callers.
 When `EDIT_JOURNAL` names a directory, `files.rs`'s `journal` records each changed target before any write, in `edit_files`, `edit_cell_with_writer` and `edit_file_argv`. One call's records go to the author's `<author>.jsonl` in a single append. The `added` and `removed` counts are the rows of the target's `format_diff(0)`, skipping the bare `---` rows that separate hunks. `fastcore.tools.journal` reads the files back, one JSON object per line.
@@ -109,7 +105,6 @@ The Rust core takes commands two ways:
 File-qualified addresses and notebook cell prefixes are resolved by `files.rs`.
 The public Rust `CommandField` representation supports strings and nested arrays,
 so Python and Luau use the same parser without a delimiter/string round trip.
-The engine itself still treats target identifiers as opaque strings.
 
 Text fields keep their newlines:
 

@@ -1,6 +1,7 @@
 //! File and notebook orchestration, independent of Python. All commands are validated/applied in memory before any writes; this is not a multi-file transaction.
 use crate::commands::buffer_command_from_fields;
-use crate::{BufferCommand, Command, CommandField, EditError, EditResult, edit_buffers_with_sw, edit_text_with_sw};
+use crate::engine::Engine;
+use crate::{Command, CommandField, EditError, EditResult, edit_text_with_sw};
 use io::ErrorKind;
 use regex::Regex;
 use serde_json::Value;
@@ -197,21 +198,21 @@ pub fn render(edits: &[FileEdit], context: usize, trunc: bool) -> String {
         if e.changed() || shown.len() == 1 { report } else { format!("{}\n{report}", e.header()) }
     }).collect()
 }
-struct Buffer { target: Target, text: String, cell_index: Option<usize> }
-#[derive(Default)]
-struct Files { buffers: Vec<Buffer>, notebooks: BTreeMap<PathBuf, Value> }
+struct Buffer { target: Target, text: String, engine: Engine, cell_index: Option<usize> }
+struct Files { sw: usize, buffers: Vec<Buffer>, notebooks: BTreeMap<PathBuf, Value> }
 impl Files {
-    fn load(&mut self, mut target: Target, missing_ok: bool) -> Result<String> {
-        let (text, index) = if let Some(id) = &target.cell {
+    fn load(&mut self, mut target: Target, missing_ok: bool) -> Result<usize> {
+        let index = if let Some(id) = &target.cell {
             if !self.notebooks.contains_key(&target.file) { self.notebooks.insert(target.file.clone(), read_notebook(&target.path)?); }
             let nb = &self.notebooks[&target.file];
             let index = cell_index(nb, id, &target.path)?;
             let cell = &nb["cells"][index];
             target.cell = Some(cell["id"].as_str().ok_or_else(|| invalid("cell id must be a string"))?.into());
-            (cell_text(cell)?, Some(index))
-        } else {
-            if let Some(b) = self.buffers.iter().find(|b| b.target == target) { return Ok(b.target.key()); }
-            let text = match read_text(&target.path) {
+            Some(index)
+        } else { None };
+        if let Some(i) = self.buffers.iter().position(|b| b.target == target) { return Ok(i); }
+        let text = if let Some(i) = index { cell_text(&self.notebooks[&target.file]["cells"][i])? } else {
+            match read_text(&target.path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     let path = &target.path;
@@ -226,60 +227,62 @@ impl Files {
                     String::new()
                 }
                 Err(e) => return Err(e.into()),
-            };
-            (text, None)
+            }
         };
-        if let Some(b) = self.buffers.iter().find(|b| b.target == target) { return Ok(b.target.key()); }
-        let key = target.key();
-        self.buffers.push(Buffer { target, text, cell_index: index });
-        Ok(key)
+        let engine = Engine::new(&text, self.sw);
+        self.buffers.push(Buffer { target, text, engine, cell_index: index });
+        Ok(self.buffers.len() - 1)
     }
 }
 
 /// Apply structured file-aware commands, optionally writing changed files/cells. Cell ID prefixes are resolved once; each notebook is read/written only once.
 pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace: bool) -> Result<Vec<FileEdit>> {
     let default = (!path.is_empty()).then(|| normalize_path(path).map(|p| Target::new(p, None))).transpose()?;
-    let mut files = Files::default();
-    let mut parsed = vec![];
+    let mut files = Files { sw, buffers: Vec::new(), notebooks: BTreeMap::new() };
     for fields in commands {
         let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields.as_slice() else {
             return Err(invalid("command must start with (address, op) strings"));
         };
         let (src, addr1, tail) = address(addr, default.as_ref())?;
+        let target = files.load(src, addr1 == "0|AA|" && matches!(op.as_str(), "a" | "i"))?;
+        let src = &files.buffers[target].target;
         let (local_addr, tail) = if let Some(tail) = tail.strip_prefix(',') {
-            let (src2, addr2, tail) = address(tail, Some(&src))?;
-            if src != src2 { return Err(invalid("a range must stay within one file or cell")); }
+            let (src2, addr2, tail) = address(tail, Some(src))?;
+            if src != &src2 && (src.file != src2.file || files.load(src2, false)? != target) {
+                return Err(invalid("a range must stay within one file or cell"));
+            }
             (format!("{addr1},{addr2}"), tail)
-        } else { (addr1.clone(), tail) };
+        } else { (addr1, tail) };
         if !tail.trim().is_empty() { return Err(invalid(format!("unexpected trailing characters in address: {tail:?}"))); }
         let mut local = vec![CommandField::Str(local_addr), CommandField::Str(op.clone())];
-        let (dest, dest_addr) = if matches!(op.as_str(), "m" | "t") {
+        let destination = if matches!(op.as_str(), "m" | "t") {
             let [CommandField::Str(dest)] = rest else { return Err(invalid("m/t requires one destination address")); };
-            let (dest, dest_addr, tail) = address(dest, Some(&src))?;
+            let (dest, dest_addr, tail) = address(dest, Some(&files.buffers[target].target))?;
             if !tail.trim().is_empty() { return Err(invalid(format!("unexpected trailing characters after destination: {tail:?}"))); }
-            local.push(CommandField::Str(dest_addr.clone()));
-            (Some(dest), Some(dest_addr))
-        } else { local.extend_from_slice(rest); (None, None) };
+            let index = files.load(dest, dest_addr == "0|AA|")?;
+            local.push(CommandField::Str(dest_addr));
+            index
+        } else { local.extend_from_slice(rest); target };
         let command = buffer_command_from_fields(&local)?;
-        let target = files.load(src, addr1 == "0|AA|" && matches!(op.as_str(), "a" | "i"))?;
-        let destination = dest.map(|d| files.load(d, dest_addr.as_deref() == Some("0|AA|"))).transpose()?;
-        parsed.push(BufferCommand { target, command, destination });
+        if target == destination { files.buffers[target].engine.apply_command(&command)?; } else {
+            let [source, dest] = files.buffers.get_disjoint_mut([target, destination]).unwrap();
+            source.engine.transfer(&command, &mut dest.engine)?;
+        }
     }
     if files.buffers.is_empty() && let Some(default) = default { files.load(default, false)?; }
-    let buffers = files.buffers.iter().map(|b| (b.target.key(), output_text(&b.text.lines().map(str::to_owned).collect::<Vec<_>>(), true))).collect();
-    let results = edit_buffers_with_sw(buffers, parsed, sw)?;
-    let out: Vec<FileEdit> = files.buffers.iter().zip(results)
-        .map(|(buffer, edited)| FileEdit { path: edited.target, cell: buffer.target.cell.clone(), original_text: edited.original_text, result: edited.result })
-        .collect();
+    let (targets, out): (Vec<_>, Vec<_>) = files.buffers.into_iter().map(|b| {
+        let result = FileEdit { path: b.target.key(), cell: b.target.cell.clone(), original_text: b.text, result: b.engine.into_result() };
+        ((b.target, b.cell_index), result)
+    }).unzip();
     if !inplace { return Ok(out); }
     journal(&out)?;
     let mut changed_notebooks = std::collections::BTreeSet::new();
-    for (buffer, result) in files.buffers.iter().zip(&out).filter(|(_, r)| r.changed()) {
-        if let Some(index) = buffer.cell_index {
-            let cell = &mut files.notebooks.get_mut(&buffer.target.file).unwrap()["cells"][index];
-            set_source(cell, output_text(&result.result.lines, buffer.text.ends_with('\n')));
-            changed_notebooks.insert(buffer.target.file.clone());
-        } else { write_file(&buffer.target.path, output_text(&result.result.lines, true).as_bytes())?; }
+    for ((target, index), result) in targets.into_iter().zip(&out).filter(|(_, r)| r.changed()) {
+        if let Some(index) = index {
+            let cell = &mut files.notebooks.get_mut(&target.file).unwrap()["cells"][index];
+            set_source(cell, edited_text(&result.original_text, &result.result.lines));
+            changed_notebooks.insert(target.file);
+        } else { write_file(&target.path, output_text(&result.result.lines, true).as_bytes())?; }
     }
     for path in changed_notebooks { fs::write(&path, notebook_text(&files.notebooks[&path])?)?; }
     Ok(out)
