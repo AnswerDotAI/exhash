@@ -127,6 +127,7 @@ def test_file_cell_exhash_targets(tmp_path):
     cells = {c['id']: c['source'] for c in json.loads(nb1.read_text())['cells']}
     assert cells['aaaa1111'] == ['k = 42\n', 'print(k)'] and cells['bbbb2222'] == 'y=1\nstart'
     # a range must stay within one target; missing cells raise; stale hashes raise
+    assert "print(k)" in file_exhash((f"{nb1}:aaaa:1,{nb1}:aaaa1111:2", "p"))
     with pytest.raises(ValueError, match='one file or cell'): file_exhash(str(f), (f'{nb1}:aaaa1111:1|AA|,{nb1}:bbbb2222:1|AA|', 'd'))
     with pytest.raises(KeyError): file_exhash(str(f), (f'{nb1}:zzzz:1|AA|', 'd'))
     with pytest.raises(ValueError, match='stale'): file_exhash(str(f), (f'{nb1}:aaaa1111:1|7v|', 'd'))

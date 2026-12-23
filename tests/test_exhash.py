@@ -601,6 +601,7 @@ def test_exhash_substitute_unknown_group_fails():
     with pytest.raises(ValueError, match="nope"): exhash(text, [(addr, "s", "(?P<num>b)", "${nope}")])
     with pytest.raises(ValueError):                   # numeric ref beyond the group count
         exhash(text, [(addr, "s", "(b)", "$2")])
+    with pytest.raises(ValueError, match="nope"): exhash(text, [("%", "g", "absent", ("s", "b", "$nope"))])
 
 def test_exhash_substitute_valid_refs_still_work():
     "The strict check must not reject anything the template grammar makes valid."

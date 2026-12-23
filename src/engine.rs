@@ -1,11 +1,9 @@
 use crate::LnHash;
 use std::collections::{BTreeSet, HashMap};
 
-use fancy_regex::{Regex, RegexBuilder};
-
 use crate::EditError;
 use crate::lnhash::{format_hash, format_lnhash, line_hash_u16};
-use crate::parse::{Address, Command, Subcommand, Subst};
+use crate::parse::{Address, Command, Subcommand, Subst, build_regex};
 
 impl Subcommand {
     fn edits_in_place(&self, range_len: usize) -> bool {
@@ -32,10 +30,6 @@ pub struct EditResult {
     /// New-file 1-based line numbers explicitly addressed by `p`.
     pub printed: Vec<usize>,
 }
-
-pub struct BufferCommand { pub target: String, pub command: Command, pub destination: Option<String> }
-
-pub struct BufferEditResult { pub target: String, pub original_text: String, pub result: EditResult }
 
 /// Most characters shown per displayed diff row when a report is truncated for display.
 pub const MAXLEN: usize = 180;
@@ -99,73 +93,43 @@ impl EditResult {
 
     /// `format_diff`, capping each row at `maxlen` chars plus a closing `…`. A capped row that has a changed counterpart starts shortly before their first difference, so the edit shows. A `…` after its lnhash marks the skipped head. Any other capped row keeps its head.
     pub fn format_diff_with_maxlen(&self, original_lines: &[&str], context: usize, maxlen: Option<usize>) -> String {
-        let mod_set: BTreeSet<usize> = self.modified.iter().copied().collect();
-        let del_set: BTreeSet<usize> = self.deleted.iter().copied().collect();
-
-        if self.lines.len() == original_lines.len() && self.lines.iter().zip(original_lines).all(|(new, old)| new == old) { return String::new(); }
-        if mod_set.is_empty() && del_set.is_empty() { return String::new(); }
-
-        // Walk new lines, emitting (tag, lnhash, text) with tag ' ', '+' or '-'. An anchored line (`anchored`) keeps its
-        // place. Every other line is added where it now stands. An old line is removed where it stood if a command
-        // deleted or moved it.
-        let anchored = anchored(&self.origins, &mod_set, original_lines.len());
-        let moved: BTreeSet<usize> = self.origins.iter().enumerate().filter(|(i, _)| !anchored.contains(i)).filter_map(|(_, o)| *o).collect();
-        let removed = |old: usize| del_set.contains(&old) || moved.contains(&old);
-        let mut events: Vec<(char, String, &str)> = Vec::new();
-        let mut next_old = 1usize; // next original line we expect
-
-        for (new_idx, line) in self.lines.iter().enumerate() {
-            let Some(orig) = self.origins[new_idx].filter(|_| anchored.contains(&new_idx)) else {
-                events.push(('+', self.hashes[new_idx].clone(), line.as_str()));
-                continue;
-            };
-            // Emit the removed old lines that came before this line's origin
-            while next_old < orig {
-                if removed(next_old) {
-                    let old_line = original_lines[next_old - 1];
-                    events.push(('-', format_lnhash(next_old, old_line), old_line));
-                }
-                next_old += 1;
-            }
-            next_old = orig + 1;
-            let old_line = original_lines[orig - 1];
-            if old_line == line.as_str() { events.push((' ', self.hashes[new_idx].clone(), line.as_str())); continue; }
-            events.push(('-', format_lnhash(orig, old_line), old_line));
-            events.push(('+', self.hashes[new_idx].clone(), line.as_str()));
-        }
-
-        // Emit the removed old lines after the last anchored line
-        let old_len = original_lines.len();
-        while next_old <= old_len {
-            if removed(next_old) {
-                let old_line = original_lines[next_old - 1];
-                events.push(('-', format_lnhash(next_old, old_line), old_line));
-            }
-            next_old += 1;
-        }
-
-        // Keep each changed block in source order, with all removals before additions.
-        for run in events.chunk_by_mut(|a, b| (a.0 == ' ') == (b.0 == ' ')) { run.sort_by_key(|e| e.0 == '+'); }
-
-        // Now group into hunks with context
-        let interesting: BTreeSet<usize> = events.iter().enumerate().filter(|(_, (tag, _, _))| *tag != ' ').flat_map(|(i, _)| {
-            let start = i.saturating_sub(context);
-            let end = (i + context).min(events.len() - 1);
-            start..=end
-        }).collect();
-
-        if interesting.is_empty() { return String::new(); }
-
-        let mut out = String::from("--- original\n+++ modified\n");
-        let mut last: Option<usize> = None;
-        let skips = if maxlen.is_some() { pair_skips(&events) } else { Vec::new() };
-        for i in &interesting {
-            if let Some(prev) = last && *i > prev + 1 { out.push_str("---\n"); }
-            let (tag, ref hash, text) = events[*i];
+        if self.lines.iter().map(String::as_str).eq(original_lines.iter().copied()) { return String::new(); }
+        let modified = self.modified.iter().copied().collect();
+        let anchors = anchored(&self.origins, &modified, original_lines.len()).into_iter().filter_map(|j| {
+            let i = self.origins[j]? - 1;
+            (original_lines[i] == self.lines[j]).then_some((i, j))
+        });
+        let row = |out: &mut String, tag, hash: &str, text: &str, skip| {
             let prefix = format!("{tag}{hash}");
-            out.push_str(&match maxlen { Some(m) => cap_row(&prefix, text, skips[*i], m), None => prefix + text });
+            out.push_str(&match maxlen { Some(m) => cap_row(&prefix, text, skip, m), None => prefix + text });
             out.push('\n');
-            last = Some(*i);
+        };
+        let context_row = |out: &mut String, j: usize| row(out, ' ', &self.hashes[j], &self.lines[j], 0);
+        let mut out = String::new();
+        let (mut old, mut new, mut shown, mut through) = (0, 0usize, 0, 0);
+        // Each gap between unchanged anchors contains all its removals, then all its additions.
+        for (i, j) in anchors.chain([(original_lines.len(), self.lines.len())]) {
+            if i > old || j > new {
+                let start = new.saturating_sub(context).max(shown);
+                if out.is_empty() { out.push_str("--- original\n+++ modified\n"); }
+                else if start > shown { out.push_str("---\n"); }
+                for k in start..new { context_row(&mut out, k); }
+                let skips: Vec<_> = if maxlen.is_some() && i - old == j - new {
+                    original_lines[old..i].iter().zip(&self.lines[new..j])
+                        .map(|(a, b)| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count().saturating_sub(DIFF_LEAD)).collect()
+                } else { Vec::new() };
+                for (k, text) in original_lines[old..i].iter().enumerate() {
+                    row(&mut out, '-', &format_lnhash(old + k + 1, text), text, skips.get(k).copied().unwrap_or(0));
+                }
+                for (k, text) in self.lines[new..j].iter().enumerate() { row(&mut out, '+', &self.hashes[new + k], text, skips.get(k).copied().unwrap_or(0)); }
+                shown = j;
+                through = j.saturating_add(context).min(self.lines.len());
+            }
+            if j < through {
+                context_row(&mut out, j);
+                shown = j + 1;
+            }
+            (old, new) = (i + 1, j + 1);
         }
         out
     }
@@ -173,25 +137,6 @@ impl EditResult {
 
 /// Shared chars kept before the first difference in a capped row that skips its head.
 const DIFF_LEAD: usize = 20;
-
-/// Leading chars that each event's row skips when capped. A changed run's nth `-` pairs with its nth `+` when their counts match. A paired row skips to `DIFF_LEAD` chars before the pair's first difference.
-fn pair_skips(events: &[(char, String, &str)]) -> Vec<usize> {
-    let mut skips = vec![0; events.len()];
-    let mut off = 0;
-    for run in events.chunk_by(|a, b| (a.0 == ' ') == (b.0 == ' ')) {
-        let idx = |tag: char| (off..off + run.len()).filter(|&i| events[i].0 == tag).collect::<Vec<_>>();
-        let (old, new) = (idx('-'), idx('+'));
-        if old.len() == new.len() {
-            for (&o, &n) in old.iter().zip(&new) {
-                let same = events[o].2.chars().zip(events[n].2.chars()).take_while(|(a, b)| a == b).count();
-                skips[o] = same.saturating_sub(DIFF_LEAD);
-                skips[n] = skips[o];
-            }
-        }
-        off += run.len();
-    }
-    skips
-}
 
 /// The new lines, by index, that keep their place in a diff. They are the run of lines with rising origins that holds the most lines no command changed, and then the most lines. A diff shows each other line that has an origin as removed where it stood and added where it stands, as it shows a line moved from another file.
 fn anchored(origins: &[Option<usize>], modified: &BTreeSet<usize>, old_len: usize) -> BTreeSet<usize> {
@@ -234,30 +179,26 @@ fn cap_row(prefix: &str, text: &str, skip: usize, maxlen: usize) -> String {
 #[derive(Debug, Clone)]
 struct Line { text: String, origin: Option<usize>, call_start: Option<(usize, u16)>, modified: bool, printed: bool, global_mark: bool }
 
-struct Engine { lines: Vec<Line>, deleted: BTreeSet<usize>, call_start_hashes: HashMap<usize, u16>, sw: usize }
+pub(crate) struct Engine { lines: Vec<Line>, original_len: usize, call_start_hashes: HashMap<usize, u16>, sw: usize }
 
 impl Engine {
-    fn new(input_lines: Vec<String>, sw: usize) -> Self {
-        let lines = input_lines.into_iter().enumerate().map(|(i, text)| {
+    pub(crate) fn new(input: &str, sw: usize) -> Self {
+        let lines: Vec<_> = input.lines().enumerate().map(|(i, text)| {
             let line = i + 1;
-            let hash = line_hash_u16(&text);
-            Line { text, origin: Some(line), call_start: Some((line, hash)), modified: false, printed: false, global_mark: false }
+            let hash = line_hash_u16(text);
+            Line { text: text.into(), origin: Some(line), call_start: Some((line, hash)), modified: false, printed: false, global_mark: false }
         }).collect();
-        Self { lines, deleted: BTreeSet::new(), call_start_hashes: HashMap::new(), sw }
+        Self { original_len: lines.len(), lines, call_start_hashes: HashMap::new(), sw }
     }
 
-    fn apply_command(&mut self, cmd: &Command) -> Result<(), EditError> {
+    pub(crate) fn apply_command(&mut self, cmd: &Command) -> Result<(), EditError> {
+        self.verify_command_addresses(cmd)?;
+        self.verify_subcommand_refs(&cmd.cmd)?;
         let (start, end, is_range) = self.resolve_command_range(cmd)?;
         if start > end && start != 0 { return Err(EditError::new(format!("invalid range: {start}..{end}"))); }
         let before = self.lines.clone();
         self.apply_subcommand(start, end, is_range, &cmd.cmd, true)?;
         self.track_command_effect(&before, start, end, &cmd.cmd);
-        Ok(())
-    }
-
-    fn verify_command(&self, cmd: &Command) -> Result<(), EditError> {
-        self.verify_command_addresses(cmd)?;
-        self.verify_subcommand_refs(&cmd.cmd)?;
         Ok(())
     }
 
@@ -335,34 +276,42 @@ impl Engine {
         for current in self.lines.iter_mut().skip(line.saturating_sub(1)) { current.call_start = None; }
     }
 
-    fn take_transfer(&mut self, start: usize, end: usize) -> Result<Vec<Line>, EditError> {
-        if start == 0 && end == 0 { return Ok(Vec::new()); }
+    pub(crate) fn transfer(&mut self, cmd: &Command, target: &mut Self) -> Result<(), EditError> {
+        let (dest, copy) = match cmd.cmd {
+            Subcommand::Move { dest } => (dest, false), Subcommand::Copy { dest } => (dest, true), _ => unreachable!("only m/t accept a destination")
+        };
+        self.verify_command_addresses(cmd)?;
+        target.verify_destination(dest)?;
+        let (start, end, _) = self.resolve_command_range(cmd)?;
+        let dest = target.resolve_destination_lineno(dest)?;
+        if start == 0 && end == 0 { return Ok(()); }
         let (s, e) = self.resolve_range(start, end)?;
-        let removed: Vec<Line> = self.lines.drain(s..=e).collect();
-        for line in &removed { if let Some(origin) = line.origin { self.deleted.insert(origin); } }
-        self.invalidate_from(start);
-        Ok(removed)
-    }
-
-    fn insert_transfer(&mut self, dest: usize, mut lines: Vec<Line>, copy: bool) {
-        if lines.is_empty() { return; }
+        let mut lines = if copy { self.lines[s..=e].to_vec() } else {
+            let taken = self.lines.drain(s..=e).collect();
+            self.invalidate_from(start);
+            taken
+        };
         for line in &mut lines {
             line.origin = None;
             line.call_start = None;
             line.modified = true;
             if copy { line.printed = false; }
         }
-        self.lines.splice(dest..dest, lines);
-        self.invalidate_from(dest + 1);
+        target.lines.splice(dest..dest, lines);
+        target.invalidate_from(dest + 1);
+        Ok(())
     }
 
-    fn into_result(self) -> EditResult {
-        let lines: Vec<String> = self.lines.iter().map(|l| l.text.clone()).collect();
-        let hashes = lines.iter().enumerate().map(|(i, line)| format_lnhash(i + 1, line)).collect();
+    pub(crate) fn into_result(self) -> EditResult {
+        let origins: Vec<_> = self.lines.iter().map(|l| l.origin).collect();
+        let mut kept = vec![false; self.original_len + 1];
+        for &n in origins.iter().flatten() { kept[n] = true; }
+        let deleted = (1..=self.original_len).filter(|&n| !kept[n]).collect();
         let modified = self.lines.iter().enumerate().filter_map(|(i, line)| line.modified.then_some(i + 1)).collect();
         let printed = self.lines.iter().enumerate().filter_map(|(i, line)| line.printed.then_some(i + 1)).collect();
-        EditResult { lines, hashes, modified, deleted: self.deleted.into_iter().collect(), origins: self.lines.iter().map(|line| line.origin).collect(), printed
-        }
+        let lines: Vec<_> = self.lines.into_iter().map(|l| l.text).collect();
+        let hashes = lines.iter().enumerate().map(|(i, line)| format_lnhash(i + 1, line)).collect();
+        EditResult { lines, hashes, modified, deleted, origins, printed }
     }
 
     fn resolve_command_range(&self, cmd: &Command) -> Result<(usize, usize, bool), EditError> {
@@ -402,7 +351,7 @@ impl Engine {
             Subcommand::Delete => self.delete_range(start, end),
             Subcommand::Substitute(s) => {
                 let matched = self.substitute_range(start, end, s)?;
-                if strict && !matched { return Err(EditError::new(format!("s: no match for pattern `{}` in {start},{end}", s.pattern))); }
+                if strict && !matched { return Err(EditError::new(format!("s: no match for pattern `{}` in {start},{end}", s.re.as_str()))); }
                 Ok(())
             }
             Subcommand::Transliterate { source, dest } => self.transliterate_range(start, end, source, dest),
@@ -437,40 +386,38 @@ impl Engine {
 
     fn delete_range(&mut self, start: usize, end: usize) -> Result<(), EditError> {
         let (s, e) = self.resolve_range(start, end)?;
-        let removed: Vec<Line> = self.lines.drain(s..=e).collect();
-        for l in &removed { if let Some(o) = l.origin { self.deleted.insert(o); } }
+        self.lines.drain(s..=e);
         Ok(())
     }
 
     fn substitute_range(&mut self, start: usize, end: usize, s: &Subst) -> Result<bool, EditError> {
         let (s_idx, e_idx) = self.resolve_range(start, end)?;
-        let re = build_regex(&s.pattern, s.case_insensitive)?;
-        verify_template(&re, &s.replacement)?;
-        let multiline = s.pattern.contains('\n') || s.replacement.contains('\n');
+        let replace = |text: &str| -> Result<Option<String>, EditError> {
+            Ok(match s.re.try_replacen(text, s.limit, s.replacement.as_str()).map_err(match_error)? {
+                std::borrow::Cow::Owned(new) => Some(new), std::borrow::Cow::Borrowed(_) => None
+            })
+        };
+        let lines = &mut self.lines[s_idx..=e_idx];
+        if s.re.as_str().contains('\n') || s.replacement.contains('\n') {
+            let joined = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+            let Some(result) = replace(&joined)? else { return Ok(false); };
+            if result != joined {
+                let new: Vec<_> = result.split('\n').enumerate().map(|(i, text)| {
+                    let old = lines.get(i);
+                    Line { text: text.into(), origin: old.and_then(|l| l.origin), call_start: old.and_then(|l| l.call_start), modified: true, printed: false,
+                        global_mark: false }
+                }).collect();
+                self.lines.splice(s_idx..=e_idx, new);
+            }
+            return Ok(true);
+        }
         let mut matched = false;
-        if multiline {
-            // Join range into single string, apply substitute, split back
-            let joined: String = (s_idx..=e_idx).map(|i| self.lines[i].text.as_str()).collect::<Vec<_>>().join("\n");
-            if !re.is_match(&joined).map_err(match_error)? { return Ok(false); }
+        for line in lines {
+            let Some(new) = replace(&line.text)? else { continue };
             matched = true;
-            let result = re.try_replacen(&joined, if s.global { 0 } else { 1 }, s.replacement.as_str()).map_err(match_error)?.into_owned();
-            if result == joined { return Ok(true); }
-            let new_lines: Vec<String> = result.split('\n').map(|s| s.to_string()).collect();
-            let origins: Vec<Option<usize>> = (s_idx..=e_idx).map(|i| self.lines[i].origin).collect();
-            let call_starts: Vec<Option<(usize, u16)>> = (s_idx..=e_idx).map(|i| self.lines[i].call_start).collect();
-            let new_line_objs: Vec<Line> = new_lines.into_iter().enumerate().map(|(i, text)| Line { text, origin: origins.get(i).copied().flatten(),
-                    call_start: call_starts.get(i).copied().flatten(), modified: true, printed: false, global_mark: false }).collect();
-            self.lines.splice(s_idx..=e_idx, new_line_objs);
-        } else {
-            for idx in s_idx..=e_idx {
-                let old = self.lines[idx].text.clone();
-                if !re.is_match(&old).map_err(match_error)? { continue; }
-                matched = true;
-                let new = re.try_replacen(&old, if s.global { 0 } else { 1 }, s.replacement.as_str()).map_err(match_error)?.into_owned();
-                if new != old {
-                    self.lines[idx].text = new;
-                    self.lines[idx].modified = true;
-                }
+            if new != line.text {
+                line.text = new;
+                line.modified = true;
             }
         }
         Ok(matched)
@@ -526,7 +473,6 @@ impl Engine {
         let (s, e) = self.resolve_range(start, end)?;
         let removed: Vec<Line> = self.lines.drain(s..=e).collect();
         let call_starts: Vec<Option<(usize, u16)>> = removed.iter().map(|line| line.call_start).collect();
-        for l in &removed { if let Some(o) = l.origin { self.deleted.insert(o); } }
 
         if text.is_empty() { return Ok(()); }
 
@@ -547,8 +493,7 @@ impl Engine {
             self.lines[idx].text = joined;
             self.lines[idx].modified = true;
         }
-        let removed = self.lines.remove(idx + 1);
-        if let Some(o) = removed.origin { self.deleted.insert(o); }
+        self.lines.remove(idx + 1);
         Ok(())
     }
 
@@ -562,8 +507,7 @@ impl Engine {
             self.lines[s].modified = true;
         }
         // Remove the rest.
-        let removed: Vec<Line> = self.lines.drain((s + 1)..=e).collect();
-        for l in removed { if let Some(o) = l.origin { self.deleted.insert(o); } }
+        self.lines.drain((s + 1)..=e);
         Ok(())
     }
 
@@ -677,108 +621,12 @@ impl Engine {
 pub fn edit_text(input: &str, commands: &[Command]) -> Result<EditResult, EditError> { edit_text_with_sw(input, commands, 4) }
 
 pub fn edit_text_with_sw(input: &str, commands: &[Command], sw: usize) -> Result<EditResult, EditError> {
-    let input_lines: Vec<String> = input.lines().map(|l| l.to_string()).collect();
-
-    let mut eng = Engine::new(input_lines, sw);
-    for c in commands {
-        eng.verify_command(c)?;
-        eng.apply_command(c)?;
-    }
+    let mut eng = Engine::new(input, sw);
+    for c in commands { eng.apply_command(c)?; }
     Ok(eng.into_result())
 }
 
-pub fn edit_buffers_with_sw(buffers: Vec<(String, String)>, commands: Vec<BufferCommand>, sw: usize) -> Result<Vec<BufferEditResult>, EditError> {
-    let mut indexes = HashMap::new();
-    let mut states = Vec::with_capacity(buffers.len());
-    for (target, text) in buffers {
-        if indexes.insert(target.clone(), states.len()).is_some() { return Err(EditError::new(format!("duplicate buffer target: {target}"))); }
-        let lines = text.lines().map(|line| line.to_string()).collect();
-        states.push((target, text, Engine::new(lines, sw)));
-    }
-
-    for BufferCommand { target, command, destination } in commands {
-        let source_idx = *indexes.get(&target).ok_or_else(|| EditError::new(format!("unknown source buffer: {target}")))?;
-        let transfer = match &command.cmd { Subcommand::Move { dest } => Some((*dest, false)), Subcommand::Copy { dest } => Some((*dest, true)), _ => None };
-        if let Some((dest, copy)) = transfer {
-            let destination = destination.unwrap_or_else(|| target.clone());
-            let dest_idx = *indexes.get(&destination).ok_or_else(|| EditError::new(format!("unknown destination buffer: {destination}")))?;
-            if source_idx == dest_idx {
-                states[source_idx].2.verify_command(&command)?;
-                states[source_idx].2.apply_command(&command)?;
-                continue;
-            }
-
-            states[source_idx].2.verify_command_addresses(&command)?;
-            states[dest_idx].2.verify_destination(dest)?;
-            let (start, end, _) = states[source_idx].2.resolve_command_range(&command)?;
-            let dest_line = states[dest_idx].2.resolve_destination_lineno(dest)?;
-            let segment = if copy {
-                if start == 0 && end == 0 { Vec::new() }
-                else { let (s, e) = states[source_idx].2.resolve_range(start, end)?; states[source_idx].2.lines[s..=e].to_vec() }
-            } else { states[source_idx].2.take_transfer(start, end)? };
-            states[dest_idx].2.insert_transfer(dest_line, segment, copy);
-        } else {
-            if destination.is_some() { return Err(EditError::new("only m/t commands may name a destination buffer")); }
-            states[source_idx].2.verify_command(&command)?;
-            states[source_idx].2.apply_command(&command)?;
-        }
-    }
-
-    Ok(states.into_iter().map(|(target, original_text, engine)| BufferEditResult { target, original_text, result: engine.into_result() }).collect())
-}
-
-fn build_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, EditError> {
-    RegexBuilder::new(pattern).case_insensitive(case_insensitive).build().map_err(|e| EditError::new(format!("invalid regex: {e}")))
-}
-
 fn match_error(err: fancy_regex::Error) -> EditError { EditError::new(format!("regex match failed: {err}")) }
-
-fn is_name_byte(b: u8) -> bool { b == b'_' || b.is_ascii_alphanumeric() }
-
-/// Strict template check: every `$` group reference in `repl` must resolve against `re`'s groups. The expand grammar substitutes unknown references with the EMPTY string -- in an editor that is silent corruption, so unknown references fail loudly here instead. `$$` (the literal-`$` escape) and a `$` before a non-name character involve no group and pass.
-fn verify_template(re: &Regex, repl: &str) -> Result<(), EditError> {
-    let names: std::collections::HashSet<&str> = re.capture_names().flatten().collect();
-    let n = re.captures_len(); // includes $0
-    let check = |name: &str| -> Result<(), EditError> {
-        if let Ok(i) = name.parse::<usize>() {
-            if i < n { return Ok(()); }
-            return Err(EditError::new(format!("replacement references group ${i}, but the pattern only defines groups $0-${}", n - 1)));
-        }
-        if names.contains(name) { return Ok(()); }
-        Err(EditError::new(format!(
-            "replacement references group '{name}', which the pattern does not define \
-             (a literal `$` is written `$$`; a numbered group followed by text is `${{1}}text`)"
-        )))
-    };
-    let b = repl.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'$' { i += 1; continue; }
-        if i + 1 >= b.len() {
-            break; // trailing $: literal
-        }
-        if b[i + 1] == b'$' {
-            i += 2; // $$ escape
-            continue;
-        }
-        if b[i + 1] == b'{' {
-            match repl[i + 2..].find('}') {
-                Some(end) => {
-                    check(&repl[i + 2..i + 2 + end])?;
-                    i += end + 3;
-                }
-                None => i += 2, // unclosed ${: expand emits it literally, which is visible
-            }
-            continue;
-        }
-        let start = i + 1;
-        let mut j = start;
-        while j < b.len() && is_name_byte(b[j]) { j += 1; }
-        if j > start { check(&repl[start..j])?; }
-        i = j.max(i + 1);
-    }
-    Ok(())
-}
 
 fn join_strings(a: &str, b: &str) -> String {
     let b = b.trim_start_matches(char::is_whitespace);
