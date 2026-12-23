@@ -1,7 +1,7 @@
 //! File and notebook orchestration, independent of Python. All commands are validated/applied in memory before any writes; this is not a multi-file transaction.
 use crate::commands::buffer_command_from_fields;
 use crate::engine::Engine;
-use crate::{Command, CommandField, EditError, EditResult, edit_text_with_sw};
+use crate::{Command, CommandField, EditError, EditResult};
 use io::ErrorKind;
 use regex::Regex;
 use serde_json::Value;
@@ -38,6 +38,8 @@ fn unexpanded(path: &str) -> String {
         .map(|m| format!(" -- note: {:?} looks like an unexpanded IPython variable (undefined names in a magic line are passed through literally)", m.as_str()))
         .unwrap_or_default()
 }
+/// The directory that holds `path`, which is `.` for a bare filename.
+fn parent(path: &str) -> &Path { Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")) }
 fn missing(message: String) -> FileError { io::Error::new(ErrorKind::NotFound, message).into() }
 
 /// A file or notebook cell that commands edit. Results report `path`, the file as the caller spelled it. Targets compare by `file`, the file itself (`identity`), so two spellings of one file edit one buffer.
@@ -172,27 +174,25 @@ pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<
     Ok(out)
 }
 
-/// The edited state of one file or cell. `path` is its resolved target key.
+/// The edited state of one file or cell. `path` is its resolved target key, or empty for in-memory text.
 #[derive(Debug)]
 pub struct FileEdit { pub path: String, pub cell: Option<String>, pub original_text: String, pub result: EditResult }
 impl FileEdit {
     pub fn changed(&self) -> bool { text_changed(&self.original_text, &self.result.lines) }
-    fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
-    /// `text` with the diff's `original`/`modified` headers replaced by this target's path.
-    fn named(&self, text: String) -> String { text.replacen("--- original\n+++ modified\n", &format!("--- {0}\n+++ {0}\n", self.path), 1) }
+    pub fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
     pub fn format_diff(&self, context: usize) -> String { self.format_diff_with_maxlen(context, None) }
     pub fn format_diff_with_maxlen(&self, context: usize, maxlen: Option<usize>) -> String {
-        self.named(self.result.format_diff_with_maxlen(&self.original_lines(), context, maxlen))
+        self.result.format_diff_with_maxlen(&self.original_lines(), &self.path, context, maxlen)
     }
     /// `# cell <id>` for a cell target, else `# file <path>`.
     pub fn header(&self) -> String { self.cell.as_ref().map_or_else(|| format!("# file {}", self.path), |id| format!("# cell {id}")) }
     /// `EditResult::report` with this target's path in the diff headers.
-    pub fn report(&self, context: usize, trunc: bool) -> String { self.named(self.result.report(&self.original_lines(), context, trunc)) }
+    pub fn report(&self, context: usize, trunc: bool) -> String { self.result.report(&self.original_lines(), &self.path, context, trunc) }
 }
 
 /// Each changed or printing target's `report`, in order. A printed-only target gets its `header` when several targets show.
-pub fn render(edits: &[FileEdit], context: usize, trunc: bool) -> String {
-    let shown: Vec<_> = edits.iter().filter(|e| e.changed() || !e.result.printed.is_empty()).collect();
+pub fn render<'a>(edits: impl IntoIterator<Item = &'a FileEdit>, context: usize, trunc: bool) -> String {
+    let shown: Vec<_> = edits.into_iter().filter(|e| e.changed() || !e.result.printed.is_empty()).collect();
     shown.iter().map(|e| {
         let report = e.report(context, trunc);
         if e.changed() || shown.len() == 1 { report } else { format!("{}\n{report}", e.header()) }
@@ -201,13 +201,15 @@ pub fn render(edits: &[FileEdit], context: usize, trunc: bool) -> String {
 struct Buffer { target: Target, text: String, engine: Engine, cell_index: Option<usize> }
 struct Files { sw: usize, buffers: Vec<Buffer>, notebooks: BTreeMap<PathBuf, Value> }
 impl Files {
+    fn new(sw: usize) -> Self { Self { sw, buffers: Vec::new(), notebooks: BTreeMap::new() } }
+
     fn load(&mut self, mut target: Target, missing_ok: bool) -> Result<usize> {
         let index = if let Some(id) = &target.cell {
             if !self.notebooks.contains_key(&target.file) { self.notebooks.insert(target.file.clone(), read_notebook(&target.path)?); }
             let nb = &self.notebooks[&target.file];
             let index = cell_index(nb, id, &target.path)?;
             let cell = &nb["cells"][index];
-            target.cell = Some(cell["id"].as_str().ok_or_else(|| invalid("cell id must be a string"))?.into());
+            target.cell = Some(cell["id"].as_str().unwrap_or(id).into());
             Some(index)
         } else { None };
         if let Some(i) = self.buffers.iter().position(|b| b.target == target) { return Ok(i); }
@@ -219,7 +221,7 @@ impl Files {
                     if !missing_ok {
                         return Err(missing(format!("file not found: {path}{} (a new file can only be created with a 0|AA| a/i command)", unexpanded(path))));
                     }
-                    let parent = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                    let parent = parent(path);
                     let note = unexpanded(path);
                     if !parent.exists() && !note.is_empty() {
                         return Err(missing(format!("cannot create {path}: parent directory {} does not exist{note}", parent.display())));
@@ -233,12 +235,41 @@ impl Files {
         self.buffers.push(Buffer { target, text, engine, cell_index: index });
         Ok(self.buffers.len() - 1)
     }
+
+    /// Return each target's result. With `inplace`, journal the changed targets and write them, each notebook once.
+    fn finish(mut self, inplace: bool) -> Result<Vec<FileEdit>> {
+        let (targets, out): (Vec<_>, Vec<_>) = self.buffers.into_iter().map(|b| {
+            let result = FileEdit { path: b.target.key(), cell: b.target.cell.clone(), original_text: b.text, result: b.engine.into_result() };
+            ((b.target, b.cell_index), result)
+        }).unzip();
+        if !inplace { return Ok(out); }
+        journal(&out)?;
+        let mut changed_notebooks = std::collections::BTreeSet::new();
+        for ((target, index), result) in targets.into_iter().zip(&out).filter(|(_, r)| r.changed()) {
+            if let Some(index) = index {
+                let cell = &mut self.notebooks.get_mut(&target.file).unwrap()["cells"][index];
+                set_source(cell, edited_text(&result.original_text, &result.result.lines));
+                changed_notebooks.insert(target.file);
+            } else {
+                fs::create_dir_all(parent(&target.path))?;
+                fs::write(&target.path, output_text(&result.result.lines, true))?;
+            }
+        }
+        for path in changed_notebooks { fs::write(&path, notebook_text(&self.notebooks[&path])?)?; }
+        Ok(out)
+    }
+
+    /// Apply local commands to the only loaded target.
+    fn edit(mut self, commands: &[Command], inplace: bool) -> Result<FileEdit> {
+        for command in commands { self.buffers[0].engine.apply_command(command)?; }
+        Ok(self.finish(inplace)?.remove(0))
+    }
 }
 
 /// Apply structured file-aware commands, optionally writing changed files/cells. Cell ID prefixes are resolved once; each notebook is read/written only once.
 pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace: bool) -> Result<Vec<FileEdit>> {
     let default = (!path.is_empty()).then(|| normalize_path(path).map(|p| Target::new(p, None))).transpose()?;
-    let mut files = Files { sw, buffers: Vec::new(), notebooks: BTreeMap::new() };
+    let mut files = Files::new(sw);
     for fields in commands {
         let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields.as_slice() else {
             return Err(invalid("command must start with (address, op) strings"));
@@ -270,53 +301,14 @@ pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace
         }
     }
     if files.buffers.is_empty() && let Some(default) = default { files.load(default, false)?; }
-    let (targets, out): (Vec<_>, Vec<_>) = files.buffers.into_iter().map(|b| {
-        let result = FileEdit { path: b.target.key(), cell: b.target.cell.clone(), original_text: b.text, result: b.engine.into_result() };
-        ((b.target, b.cell_index), result)
-    }).unzip();
-    if !inplace { return Ok(out); }
-    journal(&out)?;
-    let mut changed_notebooks = std::collections::BTreeSet::new();
-    for ((target, index), result) in targets.into_iter().zip(&out).filter(|(_, r)| r.changed()) {
-        if let Some(index) = index {
-            let cell = &mut files.notebooks.get_mut(&target.file).unwrap()["cells"][index];
-            set_source(cell, edited_text(&result.original_text, &result.result.lines));
-            changed_notebooks.insert(target.file);
-        } else { write_file(&target.path, output_text(&result.result.lines, true).as_bytes())?; }
-    }
-    for path in changed_notebooks { fs::write(&path, notebook_text(&files.notebooks[&path])?)?; }
-    Ok(out)
+    files.finish(inplace)
 }
 
 /// Edit a single notebook cell using already parsed, local commands.
 pub fn edit_cell(path: &str, id: &str, commands: &[Command], sw: usize, inplace: bool) -> Result<FileEdit> {
-    edit_cell_with_writer(path, id, commands, sw, inplace, |path, text| fs::write(path, text))
-}
-
-pub(crate) fn edit_cell_with_writer(
-    path: &str, id: &str, commands: &[Command], sw: usize, inplace: bool, write: impl FnOnce(&str, &[u8]) -> io::Result<()>) -> Result<FileEdit> {
-    let path = normalize_path(path)?;
-    let mut nb = read_notebook(&path)?;
-    let index = cell_index(&nb, id, &path)?;
-    let cell = &mut nb["cells"][index];
-    let text = cell_text(cell)?;
-    let result = edit_text_with_sw(&text, commands, sw)?;
-    let resolved_id = cell["id"].as_str().unwrap_or(id).to_owned();
-    let new = edited_text(&text, &result.lines);
-    let edit = FileEdit { path: format!("{path}:{resolved_id}"), cell: Some(resolved_id), original_text: text, result };
-    if inplace && new != edit.original_text {
-        journal([&edit])?;
-        set_source(cell, new);
-        write(&path, &notebook_text(&nb)?)?;
-    }
-    Ok(edit)
-}
-
-/// Write `content` to `path` in place, creating missing parent directories.
-pub(crate) fn write_file(path: &str, content: &[u8]) -> io::Result<()> {
-    let parent = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    fs::write(path, content)
+    let mut files = Files::new(sw);
+    files.load(Target::new(normalize_path(path)?, Some(id.into())), false)?;
+    files.edit(commands, inplace)
 }
 
 /// Append a record of each changed target in `edits` to the edit journal, where `EDIT_JOURNAL` names a directory. Each author, named by `EDIT_AUTHOR` (default `unknown`), appends to its own `<author>.jsonl` there, one JSON line per target. Concurrent writers never share a file. A record holds `time` in seconds since the epoch, `author`, the absolute `path`, the `cell` id or null, the `added` and `removed` diff rows, and the full `diff` with no context lines. Callers record before they write. A journal that can't be written stops the edit.
@@ -343,15 +335,8 @@ fn journal<'a>(edits: impl IntoIterator<Item = &'a FileEdit>) -> io::Result<()> 
 
 /// Compact single-file CLI commands, with binary rejection.
 pub fn edit_file_argv(path: &str, args: &[String], text_block: &str, sw: usize, inplace: bool) -> Result<FileEdit> {
-    let path = normalize_path(path)?;
-    let text = match fs::read_to_string(&path) { Ok(t) => t, Err(e) if e.kind() == ErrorKind::NotFound => String::new(), Err(e) => return Err(e.into()) };
-    if text.contains('\0') { return Err(invalid("binary file rejected (NUL byte found)")); }
-    let commands = crate::parse_commands_from_args(args, &mut io::Cursor::new(text_block.as_bytes()))?;
-    let result = edit_text_with_sw(&text, &commands, sw)?;
-    let edit = FileEdit { path, cell: None, original_text: text, result };
-    if inplace && edit.changed() {
-        journal([&edit])?;
-        write_file(&edit.path, output_text(&edit.result.lines, true).as_bytes())?;
-    }
-    Ok(edit)
+    let mut files = Files::new(sw);
+    files.load(Target::new(normalize_path(path)?, None), true)?;
+    if files.buffers[0].text.contains('\0') { return Err(invalid("binary file rejected (NUL byte found)")); }
+    files.edit(&crate::parse_commands_from_args(args, &mut io::Cursor::new(text_block.as_bytes()))?, inplace)
 }

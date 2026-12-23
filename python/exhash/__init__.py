@@ -17,7 +17,7 @@ from pathlib import Path
 from fastcore.basics import fail_clean, PrettyString
 from .exhash import line_hash as _line_hash, lnhash as _lnhash, lnhashview as _lnhashview, exhash as _exhash
 from .exhash import view_file as _view_file, view_cell as _view_cell, view_cells as _view_cells
-from .exhash import edit_files as _edit_files, edit_cell as _edit_cell, truncate_diff as _truncate_diff, render as _render_edits, MAXLEN
+from .exhash import edit_files as _edit_files, edit_cell as _edit_cell, truncate_diff as _truncate_diff, render as _render_edits, EditResultPy as FileEditResult, MAXLEN
 
 __all__ = [
     "lnhashview", "lnhashview_file", "lnhashview_cell", "lnhashview_cells", "LnhashView",
@@ -182,7 +182,7 @@ def file_exhash(
     if isinstance(path, tuple): cmds, default_path = (path, *cmds), ''
     else: default_path = '' if path is None else str(path)
     native = _edit_files(default_path, _normalize_cmds(cmds), sw=sw, inplace=inplace)
-    files = {r.path: FileEditResult(r) for r in native}
+    files = {r.path: r for r in native}
     result = FileSetEditResult(files, _norm_path(default_path) if default_path else '')
     return PrettyString(result._trunc_report() or 'none: No changes.') if inplace else result
 
@@ -203,42 +203,6 @@ def cell_exhash(
     return _diff_out(res) if inplace else res
 
 
-class FileEditResult:
-    "Edited state for one file or notebook cell."
-    def __init__(self, result):
-        self.path, self.cell = result.path, result.cell
-        self.original_lines = list(result.original_lines)
-        self.lines = list(result.lines)
-        self.hashes = list(result.hashes)
-        self.printed = list(result.printed)
-        self._result = result
-
-    @property
-    def changed(self)->bool: return self.original_lines != self.lines
-
-    def __getitem__(self, key):
-        if key in {"lines", "hashes", "original_lines", "printed"}: return getattr(self, key)
-        raise KeyError(key)
-
-    def format_diff(self,
-        context:int=1, # Unchanged context lines around each hunk
-        maxlen:int=None, # Optional max display width per diff row
-    ):
-        "Unified-diff summary for this target."
-        return self._result.format_diff(context, maxlen)
-
-    def format_printed(self):
-        "Lines addressed by `p` formatted as a bare `lnhashview`."
-        return self._result.format_printed()
-
-    def __str__(self): return str(self._result)
-
-    def __repr__(self):
-        note = (f', {len(self.printed)} printed' if self.printed else '') + ('' if self.changed else ', no changes')
-        report = str(self._result.report(trunc=True))
-        return f'FileEditResult({self.path}: {len(self.lines)} lines{note})' + (f'\n{report}' if report else '')
-
-
 class FileSetEditResult:
     "Edited state for a `file_exhash` command set across one or more targets."
     def __init__(self, files:dict, default_path:str):
@@ -249,7 +213,7 @@ class FileSetEditResult:
 
     def __getitem__(self, path): return self.files[_norm_path(path)]
 
-    def _render(self, context=1, trunc=False): return _render_edits([r._result for r in self.files.values()], context, trunc)
+    def _render(self, context=1, trunc=False): return _render_edits(list(self.files.values()), context, trunc)
 
     def format_diff(self,
         context:int=1, # Unchanged context lines around each hunk

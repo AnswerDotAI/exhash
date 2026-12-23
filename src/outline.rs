@@ -17,13 +17,23 @@ pub struct LinkRow { pub n: usize, pub txt: String, pub url: String, pub tail: S
 fn clean_tail(tail: &str) -> String { tail.trim().trim_start_matches(':').trim().to_string() }
 
 /// Scan headings, links and the preamble's optional Base URL. Only headings and links can opt into fenced content.
-pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>, Option<String>) {
+pub fn scan_md(text: &str, rm_fenced: bool) -> (Vec<HeadingRow>, Vec<LinkRow>, Option<String>) { scan_md_cells(text, rm_fenced, &[]) }
+
+/// Scan one document with (1-based first line, Markdown?) cell boundaries. Each Markdown cell starts outside fences.
+pub fn scan_md_cells(text: &str, rm_fenced: bool, cells: &[(usize, bool)]) -> (Vec<HeadingRow>, Vec<LinkRow>, Option<String>) {
+    let mut cells = cells.iter().copied().peekable();
+    let mut markdown = true;
     let lines: Vec<&str> = text.lines().collect();
     let mut headings: Vec<(usize, String, usize)> = Vec::new();
     let mut links: Vec<LinkRow> = Vec::new();
     let mut fence: Option<&str> = None;
     let (mut preamble, mut base) = (true, None);
     for (i, line) in lines.iter().enumerate() {
+        if let Some((_, active)) = cells.next_if(|&(start, _)| start == i + 1) {
+            fence = None;
+            markdown = active;
+        }
+        if !markdown { continue; }
         let fenced = fence.is_some();
         if let Some(m) = FENCE_RE.captures(line) {
             let marker = m.get(1).unwrap().as_str();

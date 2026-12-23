@@ -15,77 +15,76 @@ fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
 /// Wrap `s` in fastcore's `PrettyString` so bare display shows it verbatim.
 fn pretty_string(py: Python<'_>, s: String) -> PyResult<Py<PyAny>> { Ok(py.import("fastcore.basics")?.getattr("PrettyString")?.call1((s,))?.unbind()) }
 
+/// An edit and its original text. The `path` and diff headers of a file or cell result identify its target.
 #[pyclass]
-#[derive(Clone)]
-struct EditResultPy {
-    /// The resolved target of a result from `edit_files`; None for text, cell and CLI results
-    #[pyo3(get)] path: Option<String>, #[pyo3(get)] cell: Option<String>, #[pyo3(get)] lines: Vec<String>, #[pyo3(get)] hashes: Vec<String>, #[pyo3(get)]
-    modified: Vec<usize>, #[pyo3(get)] deleted: Vec<usize>, #[pyo3(get)] origins: Vec<Option<usize>>, #[pyo3(get)] printed: Vec<usize>, #[pyo3(get)]
-    original_text: String,
-}
-
-impl EditResultPy {
-    fn result(&self) -> EditResult {
-        EditResult { lines: self.lines.clone(), hashes: self.hashes.clone(), modified: self.modified.clone(), deleted: self.deleted.clone(),
-            origins: self.origins.clone(), printed: self.printed.clone() }
-    }
-
-    /// The target-aware form of a result from `edit_files`; text, cell and CLI results have no path.
-    fn file_edit(&self) -> Option<FileEdit> {
-        self.path.clone().map(|path| FileEdit { path, cell: self.cell.clone(), original_text: self.original_text.clone(), result: self.result() })
-    }
-
-    fn diff_text(&self, context: usize, maxlen: Option<usize>) -> String {
-        match self.file_edit() {
-            Some(f) => f.format_diff_with_maxlen(context, maxlen),
-            None => self.result().format_diff_with_maxlen(&self.original_text.lines().collect::<Vec<_>>(), context, maxlen),
-        }
-    }
-
-    fn report_text(&self, context: usize, trunc: bool) -> String {
-        match self.file_edit() {
-            Some(f) => f.report(context, trunc), None => self.result().report(&self.original_text.lines().collect::<Vec<_>>(), context, trunc)
-        }
-    }
-}
-
-fn edit_result_py(path: Option<String>, cell: Option<String>, original_text: String, result: EditResult) -> EditResultPy {
-    EditResultPy { path, cell, lines: result.lines, hashes: result.hashes, modified: result.modified, deleted: result.deleted, origins: result.origins,
-        printed: result.printed, original_text }
-}
+struct EditResultPy(FileEdit);
 
 #[pymethods]
 impl EditResultPy {
+    /// The resolved target of a file or cell result; None for text
     #[getter]
-    fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
+    fn path(&self) -> Option<&str> { (!self.0.path.is_empty()).then_some(&self.0.path) }
 
     #[getter]
-    fn text(&self) -> String { ::exhash::edited_text(&self.original_text, &self.lines) }
+    fn cell(&self) -> Option<&str> { self.0.cell.as_deref() }
+
+    #[getter]
+    fn lines(&self) -> &[String] { &self.0.result.lines }
+
+    #[getter]
+    fn hashes(&self) -> Vec<String> { self.0.result.hashes() }
+
+    #[getter]
+    fn modified(&self) -> &[usize] { &self.0.result.modified }
+
+    #[getter]
+    fn deleted(&self) -> &[usize] { &self.0.result.deleted }
+
+    #[getter]
+    fn origins(&self) -> &[Option<usize>] { &self.0.result.origins }
+
+    #[getter]
+    fn printed(&self) -> &[usize] { &self.0.result.printed }
+
+    #[getter]
+    fn original_text(&self) -> &str { &self.0.original_text }
+
+    #[getter]
+    fn original_lines(&self) -> Vec<&str> { self.0.original_lines() }
+
+    #[getter]
+    fn changed(&self) -> bool { self.0.changed() }
+
+    #[getter]
+    fn text(&self) -> String { ::exhash::edited_text(&self.0.original_text, &self.0.result.lines) }
 
     #[pyo3(signature = (context=1, maxlen=None))]
-    fn format_diff(&self, py: Python<'_>, context: usize, maxlen: Option<usize>) -> PyResult<Py<PyAny>> { pretty_string(py, self.diff_text(context, maxlen)) }
+    fn format_diff(&self, py: Python<'_>, context: usize, maxlen: Option<usize>) -> PyResult<Py<PyAny>> {
+        pretty_string(py, self.0.format_diff_with_maxlen(context, maxlen))
+    }
 
-    fn format_printed(&self, py: Python<'_>) -> PyResult<Py<PyAny>> { pretty_string(py, self.result().format_printed()) }
+    fn format_printed(&self, py: Python<'_>) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.result.format_printed()) }
 
     /// The diff, then the printed lines under a `# printed` header; `trunc` caps it for display.
     #[pyo3(signature = (context=1, trunc=false))]
-    fn report(&self, py: Python<'_>, context: usize, trunc: bool) -> PyResult<Py<PyAny>> { pretty_string(py, self.report_text(context, trunc)) }
+    fn report(&self, py: Python<'_>, context: usize, trunc: bool) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.report(context, trunc)) }
 
-    fn __str__(&self) -> String { self.report_text(1, false) }
+    fn __str__(&self) -> String { self.0.report(1, false) }
 
     fn __repr__(&self) -> String {
-        let changed = !self.diff_text(1, None).is_empty();
-        let mut note = if changed { format!(", {} modified, {} deleted", self.modified.len(), self.deleted.len()) } else { String::new() };
-        if !self.printed.is_empty() { note += &format!(", {} printed", self.printed.len()); }
-        if !changed { note += ", no changes"; }
-        let body = self.report_text(1, true);
-        let body = if body.is_empty() { body } else { format!("\n{body}") };
-        format!("EditResult({} lines{note}){body}", self.lines.len())
+        let EditResult { lines, modified, deleted, printed, .. } = &self.0.result;
+        let mut note = format!("{} lines", lines.len());
+        if self.changed() { note += &format!(", {} modified, {} deleted", modified.len(), deleted.len()); }
+        if !printed.is_empty() { note += &format!(", {} printed", printed.len()); }
+        if !self.changed() { note += ", no changes"; }
+        let name = self.path().map_or_else(|| format!("EditResult({note})"), |path| format!("FileEditResult({path}: {note})"));
+        let body = self.0.report(1, true);
+        if body.is_empty() { name } else { format!("{name}\n{body}") }
     }
 
     fn __getitem__(slf: &Bound<'_, Self>, key: &str) -> PyResult<Py<PyAny>> {
         match key {
-            "text" | "lines" | "hashes" | "modified" | "deleted" | "origins" | "printed" => Ok(slf.getattr(key)?.unbind()),
+            "text" | "original_lines" | "lines" | "hashes" | "modified" | "deleted" | "origins" | "printed" => Ok(slf.getattr(key)?.unbind()),
             _ => Err(pyo3::exceptions::PyKeyError::new_err(key.to_string())),
         }
     }
@@ -104,14 +103,16 @@ fn lnhash(lineno: usize, line: &str) -> String { ::exhash::format_lnhash(lineno,
 #[pyo3(signature = (text, start=None, end=None))]
 fn lnhashview(text: &str, start: Option<usize>, end: Option<usize>) -> PyResult<Vec<String>> {
     let lines: Vec<&str> = text.lines().collect();
-    guard("listing lines", || ::exhash::lnhashview(&lines, start, end))?.map_err(|e| PyValueError::new_err(e.to_string()))
+    guard("listing lines", || ::exhash::lnhashview(&lines, start, end))?.map_err(value_error)
 }
 
 /// Scan Markdown into `(headings, links, base)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line)`. Lines are 1-based.
 #[pyfunction]
-#[pyo3(signature = (text, rm_fenced=true))]
-fn md_scan(text: &str, rm_fenced: bool) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>, Option<String>)> {
-    let (headings, links, base) = guard("scanning markdown", || ::exhash::scan_md(text, rm_fenced))?;
+#[pyo3(signature = (text, rm_fenced=true, cells=Vec::new()))]
+fn md_scan(
+    text: &str, rm_fenced: bool, cells: Vec<(usize, bool)>
+) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>, Option<String>)> {
+    let (headings, links, base) = guard("scanning markdown", || ::exhash::scan_md_cells(text, rm_fenced, &cells))?;
     Ok((headings.into_iter().map(|h| (h.level, h.title, h.start_line, h.end_line)).collect(),
         links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line)).collect(), base))
 }
@@ -126,37 +127,48 @@ fn code_scan(text: &str, lang: &str) -> PyResult<Vec<(usize, String, usize, usiz
 #[derive(FromPyObject)]
 enum PyField { #[pyo3(transparent)] Str(String), #[pyo3(transparent)] Seq(Vec<PyField>) }
 
-impl PyField {
-    fn native(&self) -> CommandField {
-        match self { Self::Str(s) => CommandField::Str(s.clone()), Self::Seq(v) => CommandField::Seq(v.iter().map(Self::native).collect()) }
-    }
+impl From<PyField> for CommandField {
+    fn from(field: PyField) -> Self { match field { PyField::Str(s) => Self::Str(s), PyField::Seq(v) => Self::Seq(native_fields(v)) } }
+}
+
+fn native_fields(fields: Vec<PyField>) -> Vec<CommandField> { fields.into_iter().map(Into::into).collect() }
+
+fn parse_tuples(py: Python<'_>, cmds: Vec<Vec<PyField>>) -> PyResult<Vec<Command>> {
+    let cmds: Vec<_> = cmds.into_iter().map(native_fields).collect();
+    let parsed = guard("parsing commands", || cmds.iter().map(|c| command_from_fields(c)).collect::<Result<Vec<_>, _>>())?.map_err(value_error)?;
+    warn_on_ex_style_dot_terminators(py, &cmds)?;
+    Ok(parsed)
+}
+
+fn parse_argv(cmds: &[String], text_block: &str) -> PyResult<Vec<Command>> {
+    guard("parsing commands", || ::exhash::parse_commands_from_args(cmds, &mut Cursor::new(text_block.as_bytes())))?.map_err(value_error)
+}
+
+fn edit_text(text: &str, cmds: &[Command], sw: usize) -> PyResult<EditResultPy> {
+    let result = guard("applying edits", || ::exhash::edit_text_with_sw(text, cmds, sw))?.map_err(value_error)?;
+    Ok(EditResultPy(FileEdit { path: String::new(), cell: None, original_text: text.into(), result }))
+}
+
+fn edit_cell_commands(path: &str, cell_id: &str, cmds: &[Command], sw: usize, inplace: bool) -> PyResult<EditResultPy> {
+    let edit = guard("editing a cell", || ::exhash::edit_cell(path, cell_id, cmds, sw, inplace))?.map_err(file_error)?;
+    Ok(EditResultPy(edit))
 }
 
 #[pyfunction]
 #[pyo3(name = "exhash", signature = (text, *cmds, sw=4))]
-fn py_exhash(py: Python<'_>, text: &str, cmds: Vec<Vec<PyField>>, sw: usize) -> PyResult<EditResultPy> {
-    let parsed = guard("parsing commands", || {
-        cmds.iter().map(|c| command_from_fields(&c.iter().map(PyField::native).collect::<Vec<_>>())).collect::<Result<Vec<_>, _>>()
-    })?.map_err(|e| PyValueError::new_err(e.to_string()))?;
-    warn_on_ex_style_dot_terminators(py, &parsed)?;
-    let res = guard("applying edits", || ::exhash::edit_text_with_sw(text, &parsed, sw))?.map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(edit_result_py(None, None, text.to_string(), res))
-}
+fn py_exhash(py: Python<'_>, text: &str, cmds: Vec<Vec<PyField>>, sw: usize) -> PyResult<EditResultPy> { edit_text(text, &parse_tuples(py, cmds)?, sw) }
 
 #[pyfunction]
 #[pyo3(signature = (text, cmds, text_block="", sw=4))]
-fn exhash_argv(text: &str, cmds: Vec<String>, text_block: &str, sw: usize) -> PyResult<EditResultPy> {
-    let mut stream = Cursor::new(text_block.as_bytes());
-    let parsed = guard("parsing commands", || ::exhash::parse_commands_from_args(&cmds, &mut stream))?.map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let res = guard("applying edits", || ::exhash::edit_text_with_sw(text, &parsed, sw))?.map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(edit_result_py(None, None, text.to_string(), res))
-}
+fn exhash_argv(text: &str, cmds: Vec<String>, text_block: &str, sw: usize) -> PyResult<EditResultPy> { edit_text(text, &parse_argv(&cmds, text_block)?, sw) }
+
+fn value_error(error: impl ToString) -> PyErr { PyValueError::new_err(error.to_string()) }
 
 fn file_error(error: FileError) -> PyErr {
     use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError};
     match error {
         FileError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => PyFileNotFoundError::new_err(e.to_string()),
-        FileError::Io(e) => PyOSError::new_err(e.to_string()), FileError::Cell(e) => PyKeyError::new_err(e), other => PyValueError::new_err(other.to_string())
+        FileError::Io(e) => PyOSError::new_err(e.to_string()), FileError::Cell(e) => PyKeyError::new_err(e), other => value_error(other)
     }
 }
 
@@ -176,85 +188,50 @@ fn view_cells(path: &str, cell_ids: Vec<String>, start: Option<usize>, end: Opti
 #[pyfunction]
 #[pyo3(signature = (path, commands, sw=4, inplace=true))]
 fn edit_files(py: Python<'_>, path: &str, commands: Vec<Vec<PyField>>, sw: usize, inplace: bool) -> PyResult<Vec<EditResultPy>> {
-    let commands: Vec<Vec<_>> = commands.iter().map(|c| c.iter().map(PyField::native).collect()).collect();
-    // Warnings are Python presentation; qualified address parsing lives in Rust.
-    let warning_commands = commands.iter().filter_map(|c| {
-        let [CommandField::Str(_), CommandField::Str(op), rest @ ..] = c.as_slice() else { return None; };
-        if !matches!(op.as_str(), "a" | "i" | "c" | "g" | "g!" | "v") { return None; }
-        let mut local = vec![CommandField::Str("%".into()), CommandField::Str(op.clone())];
-        local.extend_from_slice(rest);
-        command_from_fields(&local).ok()
-    }).collect::<Vec<_>>();
-    warn_on_ex_style_dot_terminators(py, &warning_commands)?;
-    let results = guard("editing files", || ::exhash::edit_files(path, &commands, sw, inplace))?.map_err(file_error)?;
-    Ok(results.into_iter().map(|r| edit_result_py(Some(r.path), r.cell, r.original_text, r.result)).collect())
+    let commands: Vec<_> = commands.into_iter().map(native_fields).collect();
+    warn_on_ex_style_dot_terminators(py, &commands)?;
+    let edits = guard("editing files", || ::exhash::edit_files(path, &commands, sw, inplace))?.map_err(file_error)?;
+    Ok(edits.into_iter().map(EditResultPy).collect())
 }
 
-/// Each shown target's report, as `str(FileSetEditResult)` shows it. `results` must come from `edit_files`.
+/// Each shown target's report, as `str(FileSetEditResult)` shows it.
 #[pyfunction]
 #[pyo3(signature = (results, context=1, trunc=false))]
-fn render(results: Vec<PyRef<'_, EditResultPy>>, context: usize, trunc: bool) -> PyResult<String> {
-    let edits =
-        results.iter().map(|r| r.file_edit().ok_or_else(|| PyValueError::new_err("render takes results from edit_files"))).collect::<PyResult<Vec<_>>>()?;
-    Ok(::exhash::render(&edits, context, trunc))
-}
+fn render(results: Vec<PyRef<'_, EditResultPy>>, context: usize, trunc: bool) -> String { ::exhash::render(results.iter().map(|r| &r.0), context, trunc) }
 #[pyfunction]
 #[pyo3(signature = (path, cell_id, commands, sw=4, inplace=true))]
 fn edit_cell(py: Python<'_>, path: &str, cell_id: &str, commands: Vec<Vec<PyField>>, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    let parsed = commands.iter().map(|c| command_from_fields(&c.iter().map(PyField::native).collect::<Vec<_>>())).collect::<Result<Vec<_>, _>>()
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    warn_on_ex_style_dot_terminators(py, &parsed)?;
-    let r = guard("editing a cell", || ::exhash::edit_cell(path, cell_id, &parsed, sw, inplace))?.map_err(file_error)?;
-    Ok(edit_result_py(None, None, r.original_text, r.result))
+    edit_cell_commands(path, cell_id, &parse_tuples(py, commands)?, sw, inplace)
 }
 #[pyfunction]
-fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> {
-    let parsed = ::exhash::parse_commands_from_args(&cmds, &mut std::io::empty()).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(parsed.iter().filter_map(command_text_block).any(<[String]>::is_empty))
-}
+fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> { Ok(parse_argv(&cmds, "")?.iter().filter_map(command_text_block).any(<[String]>::is_empty)) }
 #[pyfunction]
 #[pyo3(signature = (path, cell_id, cmds, text_block="", sw=4, inplace=true))]
 fn edit_cell_argv(path: &str, cell_id: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    let parsed = ::exhash::parse_commands_from_args(&cmds, &mut Cursor::new(text_block.as_bytes())).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let r = guard("editing a cell", || ::exhash::edit_cell(path, cell_id, &parsed, sw, inplace))?.map_err(file_error)?;
-    Ok(edit_result_py(None, None, r.original_text, r.result))
+    edit_cell_commands(path, cell_id, &parse_argv(&cmds, text_block)?, sw, inplace)
 }
 
 #[pyfunction]
 #[pyo3(signature = (path, cmds, text_block="", sw=4, inplace=true))]
 fn edit_file_argv(path: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    let r = guard("editing a file", || ::exhash::edit_file_argv(path, &cmds, text_block, sw, inplace))?.map_err(file_error)?;
-    Ok(edit_result_py(None, None, r.original_text, r.result))
+    let edit = guard("editing a file", || ::exhash::edit_file_argv(path, &cmds, text_block, sw, inplace))?.map_err(file_error)?;
+    Ok(EditResultPy(edit))
 }
 
 #[pymodule]
-fn exhash(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(view_file, m)?)?;
-    m.add_function(wrap_pyfunction!(view_cell, m)?)?;
-    m.add_function(wrap_pyfunction!(view_cells, m)?)?;
-    m.add_function(wrap_pyfunction!(edit_files, m)?)?;
-    m.add_function(wrap_pyfunction!(edit_cell, m)?)?;
-    m.add_function(wrap_pyfunction!(_needs_stdin, m)?)?;
-    m.add_function(wrap_pyfunction!(edit_cell_argv, m)?)?;
-    m.add_function(wrap_pyfunction!(edit_file_argv, m)?)?;
-    m.add_class::<EditResultPy>()?;
-    m.add_function(wrap_pyfunction!(line_hash, m)?)?;
-    m.add_function(wrap_pyfunction!(lnhash, m)?)?;
-    m.add_function(wrap_pyfunction!(lnhashview, m)?)?;
-    m.add_function(wrap_pyfunction!(py_exhash, m)?)?;
-    m.add_function(wrap_pyfunction!(exhash_argv, m)?)?;
-    m.add_function(wrap_pyfunction!(md_scan, m)?)?;
-    m.add_function(wrap_pyfunction!(code_scan, m)?)?;
-    m.add_function(wrap_pyfunction!(truncate_diff, m)?)?;
-    m.add_function(wrap_pyfunction!(render, m)?)?;
-    m.add("MAXLEN", ::exhash::MAXLEN)?;
-    Ok(())
+mod exhash {
+    #[pymodule_export]
+    use super::{
+        _needs_stdin, EditResultPy, code_scan, edit_cell, edit_cell_argv, edit_file_argv, edit_files, exhash_argv, line_hash, lnhash, lnhashview, md_scan,
+        py_exhash, render, truncate_diff, view_cell, view_cells, view_file,
+    };
+    #[pymodule_export] const MAXLEN: usize = ::exhash::MAXLEN;
 }
 
-fn warn_on_ex_style_dot_terminators<'a>(py: Python<'_>, parsed: impl IntoIterator<Item = &'a Command>) -> PyResult<()> {
-    for (i, cmd) in parsed.into_iter().enumerate() {
-        let Some(text) = command_text_block(cmd) else { continue; };
-        let mut lines: Vec<&str> = text.iter().map(|s| s.as_str()).collect();
+fn warn_on_ex_style_dot_terminators(py: Python<'_>, commands: &[Vec<CommandField>]) -> PyResult<()> {
+    for (i, fields) in commands.iter().enumerate() {
+        let Some(text) = field_text_block(fields.get(1..).unwrap_or_default()) else { continue; };
+        let mut lines: Vec<&str> = text.split('\n').collect();
         while matches!(lines.last(), Some(&"")) { lines.pop(); }
         if lines.len() >= 2 && matches!(lines.last(), Some(&".")) {
             let msg = format!(
@@ -272,5 +249,13 @@ fn command_text_block(cmd: &Command) -> Option<&[String]> {
         Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t),
         Subcommand::Global { cmd, .. } => match cmd.as_ref() { Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t), _ => None },
         _ => None,
+    }
+}
+
+/// The payload of an a/i/c command, or of one inside a global, from the fields after its address.
+fn field_text_block(fields: &[CommandField]) -> Option<&str> {
+    match fields {
+        [CommandField::Str(op), CommandField::Str(text)] if matches!(op.as_str(), "a" | "i" | "c") => Some(text),
+        [_, _, CommandField::Seq(sub)] => field_text_block(sub), _ => None
     }
 }
