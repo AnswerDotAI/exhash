@@ -249,10 +249,10 @@ def test_exhash_result_hashes_match():
     res = exhash(text, [])
     for i, (h, line) in enumerate(zip(res["hashes"], res["lines"])): assert h == lnhash(i + 1, line)
 
-def test_exhash_multiple_cmds():
+def test_exhash_command_iterator():
     text = "a\nb\nc\n"
     a1, a3 = lnhash(1, "a"), lnhash(3, "c")
-    res = exhash(text, [(a1, "s", "a", "A"), (a3, "s", "c", "C")])
+    res = exhash(text, iter([(a1, "s", "a", "A"), (a3, "s", "c", "C")]))
     assert res["lines"] == ["A", "b", "C"]
     assert res["modified"] == [1, 3]
 

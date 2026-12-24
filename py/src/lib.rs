@@ -123,12 +123,14 @@ fn code_scan(text: &str, lang: &str) -> PyResult<Vec<(usize, String, usize, usiz
     let rows = guard("scanning code", || ::exhash::scan_code(text, lang))?.map_err(PyValueError::new_err)?;
     Ok(rows.into_iter().map(|h| (h.level, h.title, h.start_line, h.end_line)).collect())
 }
-/// A tuple-command field: a string, or a nested tuple (a global's subcommand).
+/// A tuple-command field: a string, a number of levels for `>` or `<`, or a nested tuple (a global's subcommand).
 #[derive(FromPyObject)]
-enum PyField { #[pyo3(transparent)] Str(String), #[pyo3(transparent)] Seq(Vec<PyField>) }
+enum PyField { #[pyo3(transparent)] Str(String), #[pyo3(transparent)] Int(usize), #[pyo3(transparent)] Seq(Vec<PyField>) }
 
 impl From<PyField> for CommandField {
-    fn from(field: PyField) -> Self { match field { PyField::Str(s) => Self::Str(s), PyField::Seq(v) => Self::Seq(native_fields(v)) } }
+    fn from(field: PyField) -> Self {
+        match field { PyField::Str(s) => Self::Str(s), PyField::Int(n) => Self::Str(n.to_string()), PyField::Seq(v) => Self::Seq(native_fields(v)) }
+    }
 }
 
 fn native_fields(fields: Vec<PyField>) -> Vec<CommandField> { fields.into_iter().map(Into::into).collect() }
@@ -204,7 +206,7 @@ fn edit_cell(py: Python<'_>, path: &str, cell_id: &str, commands: Vec<Vec<PyFiel
     edit_cell_commands(path, cell_id, &parse_tuples(py, commands)?, sw, inplace)
 }
 #[pyfunction]
-fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> { Ok(parse_argv(&cmds, "")?.iter().filter_map(command_text_block).any(<[String]>::is_empty)) }
+fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> { Ok(parse_argv(&cmds, "")?.iter().filter_map(|c| text_block(&c.cmd)).any(<[String]>::is_empty)) }
 #[pyfunction]
 #[pyo3(signature = (path, cell_id, cmds, text_block="", sw=4, inplace=true))]
 fn edit_cell_argv(path: &str, cell_id: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
@@ -244,12 +246,9 @@ fn warn_on_ex_style_dot_terminators(py: Python<'_>, commands: &[Vec<CommandField
     Ok(())
 }
 
-fn command_text_block(cmd: &Command) -> Option<&[String]> {
-    match &cmd.cmd {
-        Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t),
-        Subcommand::Global { cmd, .. } => match cmd.as_ref() { Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t), _ => None },
-        _ => None,
-    }
+/// The lines of an a/i/c command, or of one inside a global.
+fn text_block(cmd: &Subcommand) -> Option<&[String]> {
+    match cmd { Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t), Subcommand::Global { cmd, .. } => text_block(cmd), _ => None }
 }
 
 /// The payload of an a/i/c command, or of one inside a global, from the fields after its address.

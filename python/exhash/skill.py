@@ -11,7 +11,7 @@ r"""Read, navigate and precisely edit files and notebook cells using hash-verifi
 
 ### Addresses and payloads
 
-- `12|Py|` one line; `12|Py|,15|HD|` range (one file/cell); `$` last line, `%` whole (`1,$`), no hash; `0|AA|` before line 1 (`a`/`i` only); plain `12`/`12,15` only for `p` (or `g`/`g!`/`v` whose sub is `("p",)`)
+- `12|Py|` one line; `12|Py|,15|HD|` range (one file/cell); `$` last line, `%` whole (`1,$`), no hash; `0|AA|` before line 1 (`a`/`i`, `m`/`t` destination); plain `12`/`12,15` only for `p` (or `g`/`g!`/`v` whose sub is `("p",)`)
 - cross-target prefix: `path:` or `path.ipynb:cellid:` (unique cellid prefix fine)
 - payloads (`a`/`i`/`c`): interactive IPython: always `%%exhash` (body unquoted, 1 payload line/line; `doc(exhash.magic.exhash_magic)`); scripts/tests: raw triple-quoted tuple field with literal newlines (`"x\n"` → `x` + blank line; `""` → one blank line)
 

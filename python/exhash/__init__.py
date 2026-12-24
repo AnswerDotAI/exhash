@@ -26,7 +26,6 @@ __all__ = [
 ]
 
 _STDEXCS = (ValueError, OSError, KeyError)
-_NOFIELD = {'d', 'p', 'j', 'sort'}
 
 
 class _Verbatim:
@@ -37,39 +36,10 @@ class _Verbatim:
 def _norm_path(path): return str(Path(path).expanduser())
 
 
-def _normalize_subcmd(op, parts):
-    "Validate and canonicalize the post-address fields of a tuple command"
-    if op == 's':
-        if len(parts) not in {2, 3}: raise ValueError("s tuple must be (addr, 's', pattern, replacement[, flags])")
-        if not all(isinstance(o, str) for o in parts): raise TypeError("s tuple fields must be strings")
-        return (op, *parts)
-    if op == 'y':
-        if len(parts) != 2 or not all(isinstance(o, str) for o in parts): raise ValueError("y tuple must be (addr, 'y', source, dest)")
-        return (op, *parts)
-    if op in ('g', 'g!', 'v'):
-        if len(parts) != 2 or not isinstance(parts[0], str) or not isinstance(parts[1], tuple) or not parts[1]:
-            raise ValueError(f"{op} tuple must be (addr, {op!r}, pattern, (op, ...))")
-        return (op, parts[0], _normalize_subcmd(parts[1][0], list(parts[1][1:])))
-    if op in _NOFIELD:
-        if parts: raise ValueError(f"{op!r} tuple takes no payload")
-        return (op,)
-    if len(parts) > 1: raise ValueError(f"{op!r} tuple accepts at most one payload field")
-    if op in ('a', 'i', 'c') and not parts: raise ValueError(f"{op!r} tuple must be (addr, {op!r}, text)")
-    payload = parts[0] if parts else ''
-    if op in '><' and isinstance(payload, int): payload = str(payload)
-    if not isinstance(payload, str): raise TypeError("tuple command payload must be a string")
-    return (op, payload)
-
-
-def _normalize_cmd(cmd):
-    if not isinstance(cmd, tuple): raise TypeError("commands must be tuples")
-    if len(cmd) < 2: raise ValueError("tuple commands must start with (address, command)")
-    addr, op, *parts = cmd
-    if not isinstance(addr, str) or not isinstance(op, str): raise TypeError("tuple command address and command must be strings")
-    return (addr, *_normalize_subcmd(op, parts))
-
-
-def _normalize_cmds(cmds): return [_normalize_cmd(cmd) for cmd in cmds]
+def _tuples(cmds):
+    cmds = tuple(cmds)
+    if not all(isinstance(cmd, tuple) for cmd in cmds): raise TypeError("commands must be tuples")
+    return cmds
 
 
 def _diff_out(res):
@@ -156,7 +126,7 @@ def exhash(
 
     Call `res.format_diff(context=1)` for a unified-diff summary where each changed block shows all removed lines before all added lines. `maxlen=n` caps each diff row at `n` characters plus `…`; paired equal-length `-`/`+` runs start 20 characters before their first difference with `…` after the address. Lines addressed by `p` are excluded from the diff and returned untruncated by `res.format_printed()`. `str(res)` and `repr(res)` show the diff followed by `# printed` and any printed lines (or printed lines alone when unchanged). With `inplace=True`, `file_exhash` and `cell_exhash` return that rendered output as a string with the diff capped via `format_diff(maxlen=MAXLEN)` and `truncate_diff`.
     """
-    return _exhash(text, *_normalize_cmds(cmds), sw=sw)
+    return _exhash(text, *_tuples(cmds), sw=sw)
 
 
 @fail_clean(*_STDEXCS)
@@ -181,7 +151,7 @@ def file_exhash(
     """
     if isinstance(path, tuple): cmds, default_path = (path, *cmds), ''
     else: default_path = '' if path is None else str(path)
-    native = _edit_files(default_path, _normalize_cmds(cmds), sw=sw, inplace=inplace)
+    native = _edit_files(default_path, _tuples(cmds), sw=sw, inplace=inplace)
     files = {r.path: r for r in native}
     result = FileSetEditResult(files, _norm_path(default_path) if default_path else '')
     return PrettyString(result._trunc_report() or 'none: No changes.') if inplace else result
@@ -199,7 +169,7 @@ def cell_exhash(
 
     Command tuples follow `exhash.skill`; copy addresses from `lnhashview_cell(path, cell_id)`. With `inplace=True`, writes the edited source back only if every command succeeds and the source changed, preserving the cell's original string or line-list JSON form. Returns the capped diff (180 characters, 15 lines) plus untruncated `p` lines under `# printed`, a bare `lnhashview` for `p`-only calls, or `none: No changes.` when nothing changed or printed. Pass `inplace=False` to preview and receive the `EditResult` without modifying the file.
     """
-    res = _edit_cell(str(path), cell_id, _normalize_cmds(cmds), sw=sw, inplace=inplace)
+    res = _edit_cell(str(path), cell_id, _tuples(cmds), sw=sw, inplace=inplace)
     return _diff_out(res) if inplace else res
 
 

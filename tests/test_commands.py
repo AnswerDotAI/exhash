@@ -133,6 +133,12 @@ def test_copy_inserts_new_lines():
     assert res["lines"] == ["a", "b", "c", "a", "b"]
     assert res["modified"] == [4, 5]
 
+def test_substitution_across_lines_leaves_other_lines_alone():
+    res = exhash("a\nb\nc\nd\ne\n", [("%", "s", "b\nc", "X")])
+    assert res["lines"] == ["a", "X", "d", "e"]
+    assert (res["modified"], res["deleted"], res["origins"]) == ([2], [3], [1, 2, 4, 5])
+    assert exhash("", [("%", "s", "x*", "A\nB")])["lines"] == []
+
 def test_move_destination_in_range_errors():
     text = "a\nb\nc\n"
     a1, a2 = lnhash(1, "a"), lnhash(2, "b")

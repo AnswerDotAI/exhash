@@ -94,12 +94,11 @@ def lnhashview_cell_main(
 ):
     "Show hash-addressed source lines from one or more notebook cells."
     from . import lnhashview_cell, lnhashview_cells
-    if start is not None and end is None: end = start
+    if end is None: end = start
     cell_ids = [o.strip() for o in cell_id.split(',')]
-    if any(not o for o in cell_ids): _die("error: cell IDs must be a comma-separated list without empty entries", 2)
-    try:
-        res = lnhashview_cell(file, cell_ids[0], start, end) if len(cell_ids) == 1 else lnhashview_cells(file, *cell_ids, start=start, end=end)
-        print(res)
+    if "" in cell_ids: _die("error: cell IDs must be a comma-separated list without empty entries", 2)
+    view = lnhashview_cell if len(cell_ids) == 1 else lnhashview_cells
+    try: print(view(file, *cell_ids, start=start, end=end))
     except Exception as e: _die(f"error: {e}")
 
 
@@ -126,11 +125,10 @@ def open_doc_main(
     lnhashs:bool=False, # Prefix viewed lines with hash-verified addresses?
 ):
     "Open a document as a navigable, verified section outline."
-    modes = bool(token) + paths + (search is not None) + links + (open_link is not None)
-    if modes > 1: _die("error: token, --paths, --search, --links, and --open-link are mutually exclusive", 2)
+    modes = paths + (search is not None) + links + (open_link is not None)
+    if modes + bool(token) > 1: _die("error: token, --paths, --search, --links, and --open-link are mutually exclusive", 2)
     if depth is not None and not paths: _die("error: --depth requires --paths", 2)
-    if (nums or lnhashs) and (paths or search is not None or links or open_link is not None):
-        _die("error: --nums and --lnhashs apply only to document or token views", 2)
+    if modes and (nums or lnhashs): _die("error: --nums and --lnhashs apply only to document or token views", 2)
     try:
         d = _open_doc(src)
         if token: res = d.view(token, nums=nums, lnhashs=lnhashs)

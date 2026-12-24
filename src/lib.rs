@@ -14,7 +14,7 @@ pub use engine::{EditResult, MAX_DIFF_LINES, MAXLEN, edit_text, edit_text_with_s
 pub use files::*;
 pub use lnhash::{LnHash, format_hash, format_lnhash, line_hash_u16, lnhashview, parse_lnhash};
 pub use outline::{HeadingRow, LinkRow, scan_code, scan_md, scan_md_cells};
-pub use parse::{Address, Command, Subcommand, parse_commands_from_args, parse_commands_from_script};
+pub use parse::{Address, Command, Subcommand, parse_commands_from_args};
 
 #[derive(Debug, Clone)]
 pub struct EditError { msg: String }
