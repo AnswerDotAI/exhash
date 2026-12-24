@@ -1,7 +1,8 @@
 //! File and notebook orchestration, independent of Python. All commands are validated/applied in memory before any writes; this is not a multi-file transaction.
-use crate::commands::buffer_command_from_fields;
+use crate::commands::{subcommand_from_fields, transfer};
 use crate::engine::Engine;
-use crate::{Command, CommandField, EditError, EditResult};
+use crate::parse::{at_end, build_command, parse_address};
+use crate::{Address, Command, CommandField, EditError, EditResult};
 use io::ErrorKind;
 use regex::Regex;
 use serde_json::Value;
@@ -65,30 +66,27 @@ fn unescape(path: &str) -> String {
     }
     out
 }
-fn address(input: &str, default: Option<&Target>) -> Result<(Target, String, String)> {
-    // A bare line number must end the field or precede `,`. Otherwise a cell ID such as `9f8e` would read as line 9.
-    static ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:(\$|%|\d+\|[A-Za-z0-9_-]{2}\|)|(\d+)(?:,|$))").unwrap());
+/// Parse an address, after its target and a `:` unless it belongs to `default`. Returns the rest of `input` too.
+fn address<'a>(input: &'a str, default: Option<&Target>) -> Result<(Target, Address, &'a str)> {
     static CELL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*\.ipynb):([A-Za-z0-9_-]+)$").unwrap());
+    // An address must end the field or precede `,`. Otherwise a cell ID such as `9f8e` would read as line 9.
+    let parse = |s: &'a str| parse_address(s).ok().map(|(addr, rest)| (addr, rest.trim_start())).filter(|(_, rest)| rest.is_empty() || rest.starts_with(','));
     let input = input.trim_start();
-    let mut target = None;
-    let mut rest = input;
-    if !ADDR.is_match(input) {
-        let mut escaped = false;
-        for (i, c) in input.char_indices() {
-            if escaped { escaped = false; continue; }
-            if c == '\\' { escaped = true; continue; }
-            if c != ':' || !ADDR.is_match(&input[i + 1..]) { continue; }
+    if let Some((addr, rest)) = parse(input) {
+        return Ok((default.cloned().ok_or_else(|| invalid("unqualified address requires a default path"))?, addr, rest));
+    }
+    let mut escaped = false;
+    for (i, c) in input.char_indices() {
+        let colon = c == ':' && !escaped;
+        escaped = c == '\\' && !escaped;
+        if colon && let Some((addr, rest)) = parse(&input[i + 1..]) {
             if i == 0 { return Err(invalid("empty filename prefix")); }
             let path = normalize_path(&unescape(&input[..i]))?;
-            target = Some(match CELL.captures(&path) { Some(m) => Target::new(m[1].into(), Some(m[2].into())), None => Target::new(path, None) });
-            rest = &input[i + 1..];
-            break;
+            let target = match CELL.captures(&path) { Some(m) => Target::new(m[1].into(), Some(m[2].into())), None => Target::new(path, None) };
+            return Ok((target, addr, rest));
         }
     }
-    let m = ADDR.captures(rest).and_then(|c| c.get(1).or(c.get(2)))
-        .ok_or_else(|| invalid(format!("expected exhash address near {:?}", input.chars().take(40).collect::<String>())))?;
-    let target = match target { Some(t) => t, None => default.cloned().ok_or_else(|| invalid("unqualified address requires a default path"))? };
-    Ok((target, m.as_str().into(), rest[m.end()..].into()))
+    Err(invalid(format!("expected exhash address near {:?}", input.chars().take(40).collect::<String>())))
 }
 
 /// Resolve a cell by exact ID or unique prefix. Return its index, not a copy.
@@ -184,18 +182,17 @@ impl FileEdit {
     pub fn format_diff_with_maxlen(&self, context: usize, maxlen: Option<usize>) -> String {
         self.result.format_diff_with_maxlen(&self.original_lines(), &self.path, context, maxlen)
     }
-    /// `# cell <id>` for a cell target, else `# file <path>`.
-    pub fn header(&self) -> String { self.cell.as_ref().map_or_else(|| format!("# file {}", self.path), |id| format!("# cell {id}")) }
     /// `EditResult::report` with this target's path in the diff headers.
     pub fn report(&self, context: usize, trunc: bool) -> String { self.result.report(&self.original_lines(), &self.path, context, trunc) }
 }
 
-/// Each changed or printing target's `report`, in order. A printed-only target gets its `header` when several targets show.
+/// Each changed or printing target's `report`, in order. When several show, one that only prints starts with `# cell <id>` or `# file <path>`.
 pub fn render<'a>(edits: impl IntoIterator<Item = &'a FileEdit>, context: usize, trunc: bool) -> String {
     let shown: Vec<_> = edits.into_iter().filter(|e| e.changed() || !e.result.printed.is_empty()).collect();
     shown.iter().map(|e| {
         let report = e.report(context, trunc);
-        if e.changed() || shown.len() == 1 { report } else { format!("{}\n{report}", e.header()) }
+        if e.changed() || shown.len() == 1 { return report; }
+        match &e.cell { Some(id) => format!("# cell {id}\n{report}"), None => format!("# file {}\n{report}", e.path) }
     }).collect()
 }
 struct Buffer { target: Target, text: String, engine: Engine, cell_index: Option<usize> }
@@ -274,30 +271,23 @@ pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace
         let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields.as_slice() else {
             return Err(invalid("command must start with (address, op) strings"));
         };
-        let (src, addr1, tail) = address(addr, default.as_ref())?;
-        let target = files.load(src, addr1 == "0|AA|" && matches!(op.as_str(), "a" | "i"))?;
-        let src = &files.buffers[target].target;
-        let (local_addr, tail) = if let Some(tail) = tail.strip_prefix(',') {
-            let (src2, addr2, tail) = address(tail, Some(src))?;
-            if src != &src2 && (src.file != src2.file || files.load(src2, false)? != target) {
-                return Err(invalid("a range must stay within one file or cell"));
-            }
-            (format!("{addr1},{addr2}"), tail)
-        } else { (addr1, tail) };
-        if !tail.trim().is_empty() { return Err(invalid(format!("unexpected trailing characters in address: {tail:?}"))); }
-        let mut local = vec![CommandField::Str(local_addr), CommandField::Str(op.clone())];
-        let destination = if matches!(op.as_str(), "m" | "t") {
-            let [CommandField::Str(dest)] = rest else { return Err(invalid("m/t requires one destination address")); };
-            let (dest, dest_addr, tail) = address(dest, Some(&files.buffers[target].target))?;
-            if !tail.trim().is_empty() { return Err(invalid(format!("unexpected trailing characters after destination: {tail:?}"))); }
-            let index = files.load(dest, dest_addr == "0|AA|")?;
-            local.push(CommandField::Str(dest_addr));
-            index
-        } else { local.extend_from_slice(rest); target };
-        let command = buffer_command_from_fields(&local)?;
-        if target == destination { files.buffers[target].engine.apply_command(&command)?; } else {
-            let [source, dest] = files.buffers.get_disjoint_mut([target, destination]).unwrap();
-            source.engine.transfer(&command, &mut dest.engine)?;
+        let (target, addr1, tail) = address(addr, default.as_ref())?;
+        let source = files.load(target, addr1.is_start())?;
+        let (addr2, tail) = if let Some(tail) = tail.strip_prefix(',') {
+            let (target, addr2, tail) = address(tail, Some(&files.buffers[source].target))?;
+            if files.load(target, false)? != source { return Err(invalid("a range must stay within one file or cell")); }
+            (Some(addr2), tail)
+        } else { (None, tail) };
+        at_end(tail)?;
+        let (cmd, target) = if let ("m" | "t", [CommandField::Str(dest)]) = (op.as_str(), rest) {
+            let (target, dest, tail) = address(dest, Some(&files.buffers[source].target))?;
+            at_end(tail)?;
+            (transfer(op, dest)?, files.load(target, dest.is_start())?)
+        } else { (subcommand_from_fields(op, rest)?, source) };
+        let command = build_command(addr1, addr2, cmd)?;
+        if source == target { files.buffers[source].engine.apply_command(&command)?; } else {
+            let [source, target] = files.buffers.get_disjoint_mut([source, target]).unwrap();
+            source.engine.transfer(&command, &mut target.engine)?;
         }
     }
     if files.buffers.is_empty() && let Some(default) = default { files.load(default, false)?; }

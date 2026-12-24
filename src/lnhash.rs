@@ -41,24 +41,15 @@ pub fn parse_lnhash(s: &str) -> Result<LnHash, EditError> {
 
 /// Parse a `lineno|hash|` from the start of `input`, returning the address and the remaining suffix.
 pub fn parse_lnhash_prefix(input: &str) -> Result<(LnHash, &str), EditError> {
-    let mut it = input.splitn(2, '|');
-    let lineno_str = it.next().ok_or_else(|| EditError::new("invalid lnhash: missing line number"))?;
-    let rest = it.next().ok_or_else(|| EditError::new("invalid lnhash: missing '|' after line number"))?;
-
-    if lineno_str.is_empty() { return Err(EditError::new("invalid lnhash: empty line number")); }
-    let lineno: usize = lineno_str.parse().map_err(|_| EditError::new(format!("invalid lnhash: bad line number: {lineno_str:?}")))?;
-
-    // Now parse hash|suffix
-    let mut it2 = rest.splitn(2, '|');
-    let hash_str = it2.next().ok_or_else(|| EditError::new("invalid lnhash: missing hash"))?;
-    let suffix = it2.next().ok_or_else(|| EditError::new("invalid lnhash: missing trailing '|' after hash"))?;
-
-    if hash_str.len() != 2 { return Err(EditError::new(format!("invalid lnhash: hash must be 2 Base64url chars, got {hash_str:?}"))); }
+    let invalid = |problem: String| EditError::new(format!("invalid lnhash: {problem}"));
+    let (lineno, rest) = input.split_once('|').ok_or_else(|| invalid("missing '|' after line number".into()))?;
+    let lineno = lineno.parse().map_err(|_| invalid(format!("bad line number: {lineno:?}")))?;
+    let (chars, rest) = rest.split_once('|').ok_or_else(|| invalid("missing trailing '|' after hash".into()))?;
+    if chars.len() != 2 { return Err(invalid(format!("hash must be 2 Base64url chars, got {chars:?}"))); }
     let mut hash = 0;
-    for c in hash_str.bytes() {
-        let digit = HASH_ALPHABET.iter().position(|&b| b == c).ok_or_else(|| EditError::new(format!("invalid lnhash: bad hash: {hash_str:?}")))?;
+    for c in chars.bytes() {
+        let digit = HASH_ALPHABET.iter().position(|&b| b == c).ok_or_else(|| invalid(format!("bad hash: {chars:?}")))?;
         hash = (hash << 6) | digit as u16;
     }
-
-    Ok((LnHash { lineno, hash }, suffix))
+    Ok((LnHash { lineno, hash }, rest))
 }

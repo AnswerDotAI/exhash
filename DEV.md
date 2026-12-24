@@ -50,7 +50,7 @@ The Python API/CLI suite exercises the shared Rust file/cell implementation. Bar
 
 `edit_text` verifies lnhashes command-by-command immediately before each command executes. A single-line address can match the line's current hash or a recorded call-start hash from an earlier in-place edit. Records are inserted only once per line. A structural edit drops records at and below its topmost affected line; range addresses do not use the fallback.
 The `$` (last line) and `%` (whole file) address forms are resolved against the current buffer and do not require hashes.
-A bare line number (`Address::Line`) also needs no hash. `build_command` accepts it only for `p`, or for `g`/`g!`/`v` with a `p` subcommand. `m` and `t` destinations reject it. In `files.rs`, a bare number counts as an address only when it ends the field or precedes `,`. This stops a cell ID that starts with a digit, such as `9f8e` in `nb.ipynb:9f8e:12`, from reading as line 9.
+A bare line number (`Address::Line`) also needs no hash. `build_command` accepts it only for `p`, or for `g`/`g!`/`v` with a `p` subcommand. `m` and `t` destinations reject it. In `files.rs`, an address must end the field or precede `,`. This stops a cell ID that starts with a digit, such as `9f8e` in `nb.ipynb:9f8e:12`, from reading as line 9.
 `edit_text_with_sw` exposes configurable shift width for `<` and `>`; `edit_text` defaults to `sw=4`.
 In CLI and Python file-helper flows, a missing file is treated as empty input only when the parsed command set is valid against an empty buffer (for example `0|AA|a`); otherwise the original file-not-found error is preserved. Creating a file also creates its missing parent directories.
 Rust `edit_files` resolves `path:` and notebook-cell prefixes to buffer indices. It compares canonical paths for existing files and absolute paths for new ones. Two spellings of one target edit the same buffer and report the first spelling. Each buffer has its own `Engine`. Commands run in order in memory, including transfers between buffers.
@@ -97,12 +97,11 @@ editing, notebook serialization, and file writes to the extension. `lnhashview` 
 
 The Rust core takes commands two ways:
 
-- Structural (PyO3 `exhash` binding): the Python wrapper validates tuple command specs and passes them through as tuples; `commands.rs` builds `Command`/`Subcommand` values directly (`command_from_fields`), with no string round-trip. Address strings are parsed by `parse::command_from_parts`; field validation (substitute flags, transliterate counts) is shared with the compact parser via `subst_from_parts`/`translit_from_parts`. Global commands carry their subcommand as a nested tuple; text fields are verbatim, so there is no delimiter choice or escaping anywhere on this path. A trailing `.` line in an `a/i/c` payload is literal text and the binding warns about this common mistake.
-- Compact ex-style strings, where strings are the input medium:
-  - `parse_commands_from_script(&str)`: for script strings; commands are separated by newlines. Single-line `a/i/c` text may be inline; if omitted, following lines up to `.` are used as the text block.
-  - `parse_commands_from_args(&[String], &mut BufRead)`: used by the `exhash` CLI via the `exhash_argv` binding; each arg is a command. Single-line `a/i/c` text may be inline. One command may instead read a multiline text block from stdin through EOF.
+- Structural (PyO3 `exhash` binding): the Python wrapper checks that each command is a tuple and passes it through; `commands.rs` builds `Command`/`Subcommand` values directly (`command_from_fields`), with no string round-trip. `parse::command_from_parts` parses the address string. Global commands carry their subcommand as a nested tuple; text fields are verbatim, so there is no delimiter choice or escaping anywhere on this path. A trailing `.` line in an `a/i/c` payload is literal text and the binding warns about this common mistake.
+- Compact ex-style strings, where strings are the input medium: `parse_commands_from_args(&[String], &mut BufRead)`, used by the `exhash` CLI via the `exhash_argv` binding. Each arg is a command. Single-line `a/i/c` text may be inline. One command may instead read a multiline text block from stdin through EOF.
 
-File-qualified addresses and notebook cell prefixes are resolved by `files.rs`.
+Both modes build each operation with `commands::subcommand`, which checks its fields. `parse::build_command` then checks its addresses.
+`files.rs` resolves file-qualified addresses and notebook cell prefixes, and calls the same two functions.
 The public Rust `CommandField` representation supports strings and nested arrays,
 so Python and Luau use the same parser without a delimiter/string round trip.
 

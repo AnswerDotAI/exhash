@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use exhash::{CommandField, FileError, LnHash, edit_cell, edit_files, format_hash, format_lnhash, parse_commands_from_script, parse_lnhash, view_cell};
+use exhash::{CommandField, FileError, LnHash, edit_cell, edit_files, format_hash, format_lnhash, parse_commands_from_args, parse_lnhash, view_cell};
 use serde_json::Value;
 
 fn fields(values: &[&str]) -> Vec<CommandField> { values.iter().map(|s| CommandField::Str((*s).into())).collect() }
@@ -42,7 +42,7 @@ fn notebook_preserves_metadata_and_source() {
     let path = dir.path().join("nb.ipynb").to_string_lossy().into_owned();
     let input = r#"{"cells":[{"id":"aaaa","source":["x=1\n","y=2"],"outputs":[{"value":99999999999999999999999999999999999999}]}],"metadata":{"unicode":"世界","ratio":1.00}}"#;
     fs::write(&path, input).unwrap();
-    let commands = parse_commands_from_script("%s/1/9/").unwrap();
+    let commands = parse_commands_from_args(&["%s/1/9/".into()], &mut std::io::empty()).unwrap();
     edit_cell(&path, "aa", &commands, 4, true).unwrap();
     let before: Value = serde_json::from_str(input).unwrap();
     let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
