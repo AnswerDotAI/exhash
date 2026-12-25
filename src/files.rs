@@ -240,19 +240,21 @@ impl Files {
             ((b.target, b.cell_index), result)
         }).unzip();
         if !inplace { return Ok(out); }
-        journal(&out)?;
+        let changed: Vec<_> = targets.iter().zip(&out).filter_map(|((t, i), r)| r.changed().then_some((t, *i, r))).collect();
+        if changed.is_empty() { return Ok(out); }
+        journal(changed.iter().map(|&(t, _, r)| (t, r)))?;
         let mut changed_notebooks = std::collections::BTreeSet::new();
-        for ((target, index), result) in targets.into_iter().zip(&out).filter(|(_, r)| r.changed()) {
+        for (target, index, result) in changed {
             if let Some(index) = index {
                 let cell = &mut self.notebooks.get_mut(&target.file).unwrap()["cells"][index];
                 set_source(cell, edited_text(&result.original_text, &result.result.lines));
-                changed_notebooks.insert(target.file);
+                changed_notebooks.insert(&target.file);
             } else {
                 fs::create_dir_all(parent(&target.path))?;
                 fs::write(&target.path, output_text(&result.result.lines, true))?;
             }
         }
-        for path in changed_notebooks { fs::write(&path, notebook_text(&self.notebooks[&path])?)?; }
+        for path in changed_notebooks { fs::write(path, notebook_text(&self.notebooks[path])?)?; }
         Ok(out)
     }
 
@@ -302,25 +304,23 @@ pub fn edit_cell(path: &str, id: &str, commands: &[Command], sw: usize, inplace:
 }
 
 /// Append a record of each changed target in `edits` to the edit journal, where `EDIT_JOURNAL` names a directory. Each author, named by `EDIT_AUTHOR` (default `unknown`), appends to its own `<author>.jsonl` there, one JSON line per target. Concurrent writers never share a file. A record holds `time` in seconds since the epoch, `author`, the absolute `path`, the `cell` id or null, the `added` and `removed` diff rows, and the full `diff` with no context lines. Callers record before they write. A journal that can't be written stops the edit.
-fn journal<'a>(edits: impl IntoIterator<Item = &'a FileEdit>) -> io::Result<()> {
+fn journal<'a>(edits: impl IntoIterator<Item = (&'a Target, &'a FileEdit)>) -> io::Result<()> {
     let Some(dir) = env::var_os("EDIT_JOURNAL").filter(|d| !d.is_empty()) else { return Ok(()) };
     let author = env::var("EDIT_AUTHOR").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| "unknown".into());
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let mut records = String::new();
-    for e in edits.into_iter().filter(|e| e.changed()) {
+    let mut records = Vec::new();
+    for (target, e) in edits {
         let diff = e.format_diff(0);
         // A bare `---` row separates hunks. Every other row starts with its marker and a line number.
         let rows = diff.lines().skip(2).filter(|l| *l != "---");
         let (added, removed) = rows.fold((0, 0), |(a, r), l| match l.as_bytes().first() { Some(b'+') => (a + 1, r), Some(b'-') => (a, r + 1), _ => (a, r) });
-        let file = e.cell.as_ref().and_then(|id| e.path.strip_suffix(&format!(":{id}"))).unwrap_or(&e.path);
-        let path = path::absolute(file).map_or_else(|_| file.to_owned(), |p| p.to_string_lossy().into_owned());
+        let path = path::absolute(&target.path).map_or_else(|_| target.path.clone(), |p| p.to_string_lossy().into_owned());
         let record = serde_json::json!({"time": time, "author": author, "path": path, "cell": e.cell, "added": added, "removed": removed, "diff": diff});
-        records.push_str(&format!("{record}\n"));
+        writeln!(records, "{record}")?;
     }
-    if records.is_empty() { return Ok(()); }
     fs::create_dir_all(&dir)?;
     let name: String = author.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
-    fs::OpenOptions::new().create(true).append(true).open(Path::new(&dir).join(format!("{name}.jsonl")))?.write_all(records.as_bytes())
+    fs::OpenOptions::new().create(true).append(true).open(Path::new(&dir).join(format!("{name}.jsonl")))?.write_all(&records)
 }
 
 /// Compact single-file CLI commands, with binary rejection.
