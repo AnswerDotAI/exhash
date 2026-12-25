@@ -13,7 +13,7 @@ assert d.find("Next").title == "Next"
 from __future__ import annotations
 
 import json, re
-from collections import Counter, defaultdict
+from collections import Counter
 from bisect import bisect_right
 from functools import cached_property
 from pathlib import Path
@@ -340,29 +340,27 @@ def _parse_dir(path):
     "Build a Markdown directory-index `Section` tree for `path` via `rgapi.fd`."
     from rgapi import fd
     root = path.resolve()
-    by_dir = defaultdict(list)
-    for p in fd(root=root):
-        rel = p.relative_to(root)
-        try: sz = humanize(p.stat().st_size)
-        except OSError: sz = ''
-        by_dir[rel.parent.parts].append((rel, sz))
-    dirs = set(by_dir)
-    for parts in list(dirs):
-        for i in range(1, min(len(parts), 5)): dirs.add(parts[:i])
-    title = (path.name if path.name not in ('', '.', '..') else root.name) or str(root)
+    by_dir = groupby((p.relative_to(root) for p in fd(root=root)), lambda p: p.parts[:-1])
+    for parts in list(by_dir):
+        for i in range(1, min(len(parts), 5)): by_dir.setdefault(parts[:i], [])
+
+    def order(p):
+        name = p.name.lower()
+        return not name.startswith('readme'), name
+
+    title = path.name if path.name not in ('', '..') else root.name or str(root)
     lines = [f'# {title}']
-    def _emit(items):
-        items = sorted(items, key=lambda o: (0 if o[0].name.lower().startswith('readme') else 1, o[0].name.lower()))
-        if items: lines.append('')
-        for rel,sz in items:
+    for parts,files in sorted(by_dir.items()):
+        if parts:
+            level = min(len(parts) + 1, 6)
+            heading = '/'.join(parts[4:]) if len(parts) > 5 else parts[-1]
+            lines.extend(['', f"{'#' * level} {heading}"])
+        if files: lines.append('')
+        for rel in sorted(files, key=order):
+            try: size = ': ' + humanize((root/rel).stat().st_size)
+            except OSError: size = ''
             p = rel.as_posix()
-            lines.append(f'- [{p}]({quote(p, safe="/")})' + (f': {sz}' if sz else ''))
-    _emit(by_dir.get((), ()))
-    for parts in sorted(d for d in dirs if d):
-        lv = min(len(parts) + 1, 6)
-        hdr = '/'.join(parts[4:]) if len(parts) > 5 else parts[-1]
-        lines.extend(['', f"{'#' * lv} {hdr}"])
-        _emit(by_dir.get(parts, ()))
+            lines.append(f'- [{p}]({quote(p)}){size}')
     res = _parse_md('\n'.join(lines) + '\n', rm_fenced=False, base=path)
     res.path = path
     return res
