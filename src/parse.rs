@@ -43,7 +43,7 @@ pub enum Subcommand {
     Move { dest: Address },
     Copy { dest: Address },
     /// Global (`g`) and inverted-global (`v`/`g!`).
-    Global { invert: bool, pattern: String, cmd: Box<Subcommand> },
+    Global { invert: bool, re: Regex, cmd: Box<Subcommand> },
     Indent { levels: usize },
     Dedent { levels: usize },
     Sort,
@@ -148,7 +148,7 @@ fn parse_subcommand(input: &str, read_text: ReadText) -> Result<Subcommand, Edit
     let rest = &input[op.len()..];
     let options = |rest: &str| Some(rest.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
     match op {
-        "g" | "g!" | "v" => { let (pattern, _, rest) = parse_delimited(rest, op)?; global(op, pattern, parse_subcommand(rest, read_text)?) }
+        "g" | "g!" | "v" => { let (pattern, _, rest) = parse_delimited(rest, op)?; global(op, &pattern, parse_subcommand(rest, read_text)?) }
         "a" | "i" | "c" => Ok(text_command(op, if rest.is_empty() { read_text()? } else { split_text_payload(rest) })),
         "s" | "y" => {
             let (first, delim, rest) = parse_delimited(rest, op)?;

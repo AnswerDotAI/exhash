@@ -141,6 +141,7 @@ def test_links():
     assert d.view() == d.text and '[install][1]' in d.view()   # plain view: reading mode, links numbered
     assert repr(d.view()) == str(d.view())              # displays unescaped, ready to read bare
     assert d.view(lnhashs=True).splitlines()[2].endswith('Start with the [install](install.md): five minutes.')  # address modes: stored lines
+    assert open_doc('Café — [a](a.md) and [b](b.md)').text == 'Café — [a][1] and [b][2]'
 
 
 def test_view_tokens():

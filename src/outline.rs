@@ -48,21 +48,23 @@ pub fn scan_md_cells(text: &str, rm_fenced: bool, cells: &[(usize, bool)]) -> (V
             preamble = false;
         }
         if let Some(m) = HEADING_RE.captures(line) { headings.push((m[1].len(), m[2].to_string(), i)); }
-        let ms: Vec<regex::Captures> = LINK_RE.captures_iter(line).filter(|c| {
-            let start = c.get(0).unwrap().start();
-            start == 0 || line.as_bytes()[start - 1] != b'!'
-        }).collect();
-        for (j, m) in ms.iter().enumerate() {
-            let end = m.get(0).unwrap().end();
-            let tail_end = ms.get(j + 1).map(|nm| nm.get(0).unwrap().start()).unwrap_or(line.len());
-            links.push(LinkRow { n: links.len() + 1, txt: m[1].to_string(), url: m[2].to_string(), tail: clean_tail(&line[end..tail_end]), line: i + 1 });
+        if line.contains("](") {
+            let mut ms = LINK_RE.captures_iter(line).filter(|c| {
+                let start = c.get(0).unwrap().start();
+                start == 0 || line.as_bytes()[start - 1] != b'!'
+            }).peekable();
+            while let Some(m) = ms.next() {
+                let end = m.get(0).unwrap().end();
+                let tail_end = ms.peek().map_or(line.len(), |nm| nm.get(0).unwrap().start());
+                links.push(LinkRow { n: links.len() + 1, txt: m[1].to_string(), url: m[2].to_string(), tail: clean_tail(&line[end..tail_end]), line: i + 1 });
+            }
         }
     }
-    let rows = headings.iter().enumerate().map(|(i, (level, title, start))| {
-        let end_excl = headings[i + 1..].iter().find(|(l, _, _)| l <= level).map(|(_, _, s)| *s).unwrap_or(lines.len());
-        let mut end = end_excl;
-        while end > *start + 1 && lines[end - 1].trim().is_empty() { end -= 1; }
-        HeadingRow { level: *level, title: title.clone(), start_line: start + 1, end_line: end }
+    let rows = (0..headings.len()).map(|i| {
+        let (level, start) = (headings[i].0, headings[i].2);
+        let mut end = headings[i + 1..].iter().find(|(l, _, _)| *l <= level).map_or(lines.len(), |(_, _, s)| *s);
+        while end > start + 1 && lines[end - 1].trim().is_empty() { end -= 1; }
+        HeadingRow { level, title: std::mem::take(&mut headings[i].1), start_line: start + 1, end_line: end }
     }).collect();
     (rows, links, base)
 }
