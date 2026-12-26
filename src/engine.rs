@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::lnhash::{format_hash, format_lnhash, line_hash_u16};
-use crate::parse::{Address, Command, Subcommand, Subst, build_regex};
+use crate::parse::{Address, Command, Subcommand, Subst};
 use crate::{EditError, LnHash};
 
 /// Result of applying an edit script.
@@ -261,8 +261,10 @@ impl Engine {
             }
             Subcommand::Change(text) => { self.splice(range, text.iter().map(|t| Line::added(t))); }
             Subcommand::Substitute(s) => {
-                let shown = format!("{},{}", range.start + 1, range.end);
-                if !self.substitute(range, s)? && strict { return Err(EditError::new(format!("s: no match for pattern `{}` in {shown}", s.re.as_str()))); }
+                let (start, end) = (range.start + 1, range.end);
+                if !self.substitute(range, s)? && strict {
+                    return Err(EditError::new(format!("s: no match for pattern `{}` in {start},{end}", s.re.as_str())));
+                }
             }
             Subcommand::Transliterate { source, dest } => {
                 let map: HashMap<_, _> = source.chars().zip(dest.chars()).collect();
@@ -272,7 +274,12 @@ impl Engine {
                 let prefix = " ".repeat(self.sw * levels);
                 for line in &mut self.lines[range] { if !line.text.trim().is_empty() { line.set(format!("{prefix}{}", line.text)); } }
             }
-            Subcommand::Dedent { levels } => { for line in &mut self.lines[range] { line.set(dedent(&line.text, *levels, self.sw).into()); } }
+            Subcommand::Dedent { levels } => {
+                for line in &mut self.lines[range] {
+                    let next = dedent(&line.text, *levels, self.sw);
+                    if next.len() != line.text.len() { line.set(next.into()); }
+                }
+            }
             Subcommand::Join => {
                 let range = range.start..range.end + usize::from(single);
                 if range.end > self.lines.len() { return Err(EditError::new("cannot join: no next line")); }
@@ -295,8 +302,7 @@ impl Engine {
                 let lines: Vec<_> = self.lines[range].iter().map(|l| Line::added(&l.text)).collect();
                 self.splice(dest..dest, lines);
             }
-            Subcommand::Global { invert, pattern, cmd } => {
-                let re = build_regex(pattern, false)?;
+            Subcommand::Global { invert, re, cmd } => {
                 for line in &mut self.lines[range] { line.marked = re.is_match(&line.text).map_err(match_error)? != *invert; }
                 // Each command applies to one line and can move the rest, but never moves a marked line above it.
                 let mut at = 0;

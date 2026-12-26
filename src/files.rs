@@ -141,10 +141,14 @@ pub fn edited_text(original: &str, lines: &[String]) -> String {
 }
 
 // Match Python's universal-newline file reads without splitting Unicode content.
-fn read_text(path: impl AsRef<Path>) -> io::Result<String> { fs::read_to_string(path).map(|s| s.replace("\r\n", "\n").replace('\r', "\n")) }
+fn read_text(path: impl AsRef<Path>) -> io::Result<String> {
+    fs::read_to_string(path).map(|s| if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s })
+}
 
 pub fn view_file(path: &str, start: Option<usize>, end: Option<usize>) -> Result<Vec<String>> {
-    let text = read_text(normalize_path(path)?)?;
+    let path = normalize_path(path)?;
+    let text = read_text(&path)
+        .map_err(|e| if e.kind() == ErrorKind::NotFound { missing(format!("file not found: {path}{}", unexpanded(&path))) } else { e.into() })?;
     Ok(crate::lnhashview(&text.lines().collect::<Vec<_>>(), start, end)?)
 }
 pub fn view_cell(path: &str, id: &str, start: Option<usize>, end: Option<usize>) -> Result<Vec<String>> {

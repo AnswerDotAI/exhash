@@ -11,6 +11,7 @@ def test_global_delete(pattern):
     res = exhash(text, [(f"{a1},{a4}", "g", pattern, ("d",))])
     assert res["lines"] == ["keep", "keep2"]
     assert res["deleted"] == [2, 3]
+    with pytest.raises(ValueError, match="invalid regex"): exhash("a\n", [("1|7v|", "d"), ("%", "g", "[unclosed", ("d",))])
 
 def test_global_inverted_delete_and_v_alias():
     text = "keep\ndrop\nkeep2\n"

@@ -1,5 +1,5 @@
 //! Structured commands shared by the compact syntax and language bindings.
-use crate::parse::{command_from_parts, parse_whole_address, split_text_payload, subst};
+use crate::parse::{build_regex, command_from_parts, parse_whole_address, split_text_payload, subst};
 use crate::{Address, Command, EditError, Subcommand};
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -19,7 +19,7 @@ pub(crate) fn subcommand_from_fields(op: &str, fields: &[CommandField]) -> Resul
             return Err(EditError::new(format!("{op} takes (pattern, (subcommand, ...))")));
         };
         let [CommandField::Str(iop), irest @ ..] = inner.as_slice() else { return Err(EditError::new("global subcommand must start with an op string")); };
-        return global(op, pattern.clone(), subcommand_from_fields(iop, irest)?);
+        return global(op, pattern, subcommand_from_fields(iop, irest)?);
     }
     let fields = fields.iter().map(|f| match f {
         CommandField::Str(s) => Ok(s.as_str()), CommandField::Seq(_) => Err(EditError::new(format!("{op} fields must be strings")))
@@ -61,9 +61,9 @@ pub(crate) fn text_command(op: &str, lines: Vec<String>) -> Subcommand {
 }
 
 /// `g`, or its inverses `g!` and `v`.
-pub(crate) fn global(op: &str, pattern: String, cmd: Subcommand) -> Result<Subcommand, EditError> {
+pub(crate) fn global(op: &str, pattern: &str, cmd: Subcommand) -> Result<Subcommand, EditError> {
     if matches!(cmd, Subcommand::Global { .. }) { return Err(EditError::new("global commands cannot nest")); }
-    Ok(Subcommand::Global { invert: op != "g", pattern, cmd: Box::new(cmd) })
+    Ok(Subcommand::Global { invert: op != "g", re: build_regex(pattern, false)?, cmd: Box::new(cmd) })
 }
 
 /// `m` or `t` to the line after `dest`.

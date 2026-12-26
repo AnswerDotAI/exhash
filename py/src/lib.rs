@@ -72,13 +72,15 @@ impl EditResultPy {
     fn __str__(&self) -> String { self.0.report(1, false) }
 
     fn __repr__(&self) -> String {
+        use std::fmt::Write;
         let EditResult { lines, modified, deleted, printed, .. } = &self.0.result;
+        let changed = self.changed();
         let mut note = format!("{} lines", lines.len());
-        if self.changed() { note += &format!(", {} modified, {} deleted", modified.len(), deleted.len()); }
-        if !printed.is_empty() { note += &format!(", {} printed", printed.len()); }
-        if !self.changed() { note += ", no changes"; }
+        if changed { let _ = write!(note, ", {} modified, {} deleted", modified.len(), deleted.len()); }
+        if !printed.is_empty() { let _ = write!(note, ", {} printed", printed.len()); }
+        if !changed { note.push_str(", no changes"); }
         let name = self.path().map_or_else(|| format!("EditResult({note})"), |path| format!("FileEditResult({path}: {note})"));
-        let body = self.0.report(1, true);
+        let body = if changed { self.0.report(1, true) } else { self.0.result.format_printed() };
         if body.is_empty() { name } else { format!("{name}\n{body}") }
     }
 
