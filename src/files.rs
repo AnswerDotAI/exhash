@@ -3,6 +3,7 @@ use crate::engine::Engine;
 use crate::parse::{at_end, build_command, parse_address, subcommand_from_fields, transfer};
 use crate::{Address, Command, CommandField, EditError, EditResult};
 use io::ErrorKind;
+use nbmini::{nb_to_bytes, set_source, try_text_str};
 use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -98,33 +99,11 @@ fn cell_index(nb: &Value, id: &str, path: &str) -> Result<usize> {
         _ => Err(FileError::Cell(format!("cell id prefix {id:?} is ambiguous in {path}")))
     }
 }
-fn cell_text(cell: &Value) -> Result<String> {
-    match cell.get("source") {
-        Some(Value::String(s)) => Ok(s.clone()),
-        Some(Value::Array(lines)) => {
-            lines.iter().map(|v| v.as_str().ok_or_else(|| invalid("cell source must contain strings"))).collect::<Result<Vec<_>>>().map(|s| s.concat())
-        }
-        _ => Err(invalid("cell source must be a string or array of strings")),
-    }
-}
+fn cell_text(cell: &Value) -> Result<String> { try_text_str(&cell["source"]).map_err(invalid) }
 fn read_notebook(path: &str) -> Result<Value> {
     let text = fs::read_to_string(path)
         .map_err(|e| if e.kind() == ErrorKind::NotFound { missing(format!("notebook not found: {path}{}", unexpanded(path))) } else { e.into() })?;
     Ok(serde_json::from_str(&text)?)
-}
-fn set_source(cell: &mut Value, text: String) {
-    cell["source"] =
-        if cell["source"].is_array() { Value::Array(text.split_inclusive('\n').map(|s| Value::String(s.into())).collect()) } else { Value::String(text) };
-}
-pub fn notebook_text(nb: &Value) -> Result<Vec<u8>> {
-    // Match Jupyter/Python's sorted, one-space-indented, UTF-8 JSON layout.
-    let mut sorted = nb.clone();
-    sorted.sort_all_objects();
-    let mut out = Vec::new();
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(b" "));
-    serde::Serialize::serialize(&sorted, &mut serializer)?;
-    out.push(b'\n');
-    Ok(out)
 }
 fn output_text(lines: &[String], trailing_newline: bool) -> String {
     let mut text = lines.join("\n");
@@ -257,7 +236,7 @@ impl Files {
                 fs::write(&target.path, output_text(&result.result.lines, true))?;
             }
         }
-        for path in changed_notebooks { fs::write(path, notebook_text(&self.notebooks[path])?)?; }
+        for path in changed_notebooks { fs::write(path, nb_to_bytes(&self.notebooks[path]))?; }
         Ok(out)
     }
 
