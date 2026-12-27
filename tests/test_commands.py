@@ -10,7 +10,6 @@ def test_global_delete(pattern):
     a1, a4 = lnhash(1, "keep"), lnhash(4, "keep2")
     res = exhash(text, [(f"{a1},{a4}", "g", pattern, ("d",))])
     assert res["lines"] == ["keep", "keep2"]
-    assert res["deleted"] == [2, 3]
     with pytest.raises(ValueError, match="invalid regex"): exhash("a\n", [("1|7v|", "d"), ("%", "g", "[unclosed", ("d",))])
 
 def test_global_inverted_delete_and_v_alias():
@@ -19,21 +18,19 @@ def test_global_inverted_delete_and_v_alias():
     for cmd in ((f"{a1},{a3}", "g!", "keep", ("d",)), (f"{a1},{a3}", "v", "keep", ("d",))):
         res = exhash(text, [cmd])
         assert res["lines"] == ["keep", "keep2"]
-        assert res["deleted"] == [2]
 
 def test_sort_range():
     text = "c\na\nb\n"
     a1, a3 = lnhash(1, "c"), lnhash(3, "b")
     res = exhash(text, [(f"{a1},{a3}", "sort")])
     assert res["lines"] == ["a", "b", "c"]
-    assert res["modified"] == [1, 2, 3]
 
 def test_print_reports_printed_not_modified():
     text = "a\nb\n"
     res = exhash(text, [(lnhash(2, "b"), "p")])
     assert res["lines"] == ["a", "b"]
     assert res["printed"] == [2]
-    assert res["modified"] == []
+    assert not res.changed
 
 def test_print_only_result_is_a_bare_lnhashview():
     text = "".join(f"line {i}\n" for i in range(1, 13))
@@ -63,7 +60,6 @@ def test_edited_and_printed_line_shows_in_both_parts():
     text = "a\nb\n"
     res = exhash(text, [(lnhash(2, "b"), "p"), (lnhash(2, "b"), "s", "b", "B")])
     assert res["printed"] == [2]
-    assert res["modified"] == [2]
     diff, printed = str(res).split("# printed\n")
     assert "+" + lnhash(2, "B") + "B" in diff.splitlines()
     assert printed == lnhash(2, "B") + "B\n"
@@ -72,7 +68,7 @@ def test_global_print_emits_a_row_per_match():
     text = "alpha\nTODO one\nbeta\nTODO two\ngamma\n"
     res = exhash(text, [("%", "g", "TODO", ("p",))])
     assert res["printed"] == [2, 4]
-    assert res["modified"] == []
+    assert not res.changed
     assert res.format_printed() == f"{lnhash(2, 'TODO one')}TODO one\n{lnhash(4, 'TODO two')}TODO two\n"
 
 def test_printed_marks_travel_with_moved_lines():
@@ -95,10 +91,8 @@ def test_indent_and_dedent():
     a1, a2 = lnhash(1, "a"), lnhash(2, "    b")
     res = exhash(text, [(a1, ">", "2"), (a2, "<", "1")])
     assert res["lines"] == ["        a", "b"]
-    assert res["modified"] == [1, 2]
     res = exhash("a\n\nb\n", [(f"{lnhash(1, 'a')},{lnhash(3, 'b')}", ">")])
     assert res["lines"] == ["    a", "", "    b"]
-    assert res["modified"] == [1, 3]
 
 def test_call_start_hashes_for_stacked_single_line_commands():
     text, addr = "abc def\nnext\n", lnhash(1, "abc def")
@@ -132,13 +126,20 @@ def test_copy_inserts_new_lines():
     a1, a2, a3 = lnhash(1, "a"), lnhash(2, "b"), lnhash(3, "c")
     res = exhash(text, [(f"{a1},{a2}", "t", a3)])
     assert res["lines"] == ["a", "b", "c", "a", "b"]
-    assert res["modified"] == [4, 5]
 
 def test_substitution_across_lines_leaves_other_lines_alone():
     res = exhash("a\nb\nc\nd\ne\n", [("%", "s", "b\nc", "X")])
     assert res["lines"] == ["a", "X", "d", "e"]
-    assert (res["modified"], res["deleted"], res["origins"]) == ([2], [3], [1, 2, 4, 5])
     assert exhash("", [("%", "s", "x*", "A\nB")])["lines"] == []
+    # Newline-inserting replacements stay per-line (per-line limit and ^/$ anchors); \n patterns cross lines, \\n and [^\n] stay per-line.
+    assert exhash("foo foo\nfoo\n", [("%", "s", "^foo", "a\nb")])["lines"] == ["a", "b foo", "a", "b"]
+    assert exhash("a\nb\nc\n", [("%", "s", r"a\nb", "X")])["lines"] == ["X", "c"]
+    assert exhash("a\\nb\na\nb\n", [("%", "s", r"a\\nb", "X")])["lines"] == ["X", "a", "b"]
+    assert exhash("foo\nbar\n", [("%", "s", r"^[^\n]+$", "X")])["lines"] == ["X", "X"]
+    assert exhash("a\nb\nc\n", [("%", "s", r"(?s)a.*b", "X")])["lines"] == ["X", "c"]
+    assert exhash("a\nb\n", [("%", "s", r"a\x0ab", "X")])["lines"] == ["X"]
+    assert exhash("foo\nfoo\n", [("%", "s", "(?x)\n^foo", "X")])["lines"] == ["X", "X"]
+    assert exhash("foo\nfoo\n", [("%", "s", "(?#c\n)^foo", "X")])["lines"] == ["X", "X"]
 
 def test_move_destination_in_range_errors():
     text = "a\nb\nc\n"
@@ -154,7 +155,7 @@ def test_substitute_no_match_fails():
     # a match that leaves the text unchanged is not an error
     res = exhash("abc\n", [(lnhash(1, "abc"), "s", "abc", "abc")])
     assert res["lines"] == ["abc"]
-    assert res["modified"] == []
+    assert not res.changed
     # g// payloads stay lenient: not every selected line need match the sub
     res = exhash("ab\na\n", [("%", "g", "a", ("s", "b", "X"))])
     assert res["lines"] == ["aX", "a"]
@@ -162,7 +163,6 @@ def test_substitute_no_match_fails():
 def test_substitute_global_case_insensitive():
     res = exhash("Foo foo\n", [(lnhash(1, "Foo foo"), "s", "foo", "bar", "gi")])
     assert res["lines"] == ["bar bar"]
-    assert res["modified"] == [1]
 
 
 @pytest.mark.parametrize("text,pattern,replacement,flags,expected", [
@@ -195,8 +195,6 @@ def test_change_replaces_range():
     a1, a2 = lnhash(1, "a"), lnhash(2, "b")
     res = exhash(text, [(f"{a1},{a2}", "c", "X\nY")])
     assert res["lines"] == ["X", "Y", "c"]
-    assert res["deleted"] == [1, 2]
-    assert res["modified"] == [1, 2]
 
 
 def test_padded_range_address_is_accepted():
@@ -211,7 +209,6 @@ def test_tuple_range_address_is_accepted():
     a1, a2 = lnhash(1, "foo"), lnhash(2, "bar")
     res = exhash(text, [(f"{a1},{a2}", "s", "foo\nbar", "replaced")])
     assert res["lines"] == ["replaced", "baz"]
-    assert res.deleted == [2]
     assert f"-{a2}bar" in res.format_diff()
 
 def test_join_collapses_indented_next_line():

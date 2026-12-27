@@ -1,5 +1,5 @@
 import warnings, pytest
-from exhash import MAXLEN, line_hash, lnhash, lnhashview, lnhashview_file, exhash, file_exhash, lnhashview_cell, cell_exhash, truncate_diff
+from exhash import MAXLEN, line_hash, lnhash, lnhashview, lnhashview_file, exhash, file_exhash, lnhashview_cell, cell_exhash
 def test_lnhashview_display(tmp_path):
     q = chr(39)
     txt = f'x = "a" + {q}b{q}' + chr(10) + 'y = 1' + chr(10)
@@ -54,15 +54,13 @@ def test_exhash_noop():
     res = exhash("foo\r\nbar\r\n", [])
     assert res["lines"] == ["foo", "bar"]
     assert res.text == "foo\r\nbar\r\n"
-    assert res["modified"] == []
-    assert res["deleted"] == []
+    assert not res.changed
 
 def test_exhash_substitute():
     text = "foo\nbar\n"
     addr = lnhash(1, "foo")
     res = exhash(text, [(addr, "s", "foo", "baz")])
     assert res["lines"] == ["baz", "bar"]
-    assert res["modified"] == [1]
     assert len(res["hashes"]) == 2
 
 
@@ -93,26 +91,22 @@ def test_exhash_transliterate_range():
     a1, a2 = lnhash(1, "abc"), lnhash(2, "cab")
     res = exhash(text, [(f"{a1},{a2}", "y", "abc", "ABC")])
     assert res["lines"] == ["ABC", "CAB"]
-    assert res["modified"] == [1, 2]
 
 def test_exhash_delete():
     text = "a\nb\nc\n"
     addr = lnhash(2, "b")
     res = exhash(text, [(addr, "d")])
     assert res["lines"] == ["a", "c"]
-    assert 2 in res["deleted"]
 
 def test_exhash_percent_whole_file_join():
     text = "a\nb\nc\n"
     res = exhash(text, [("%", "j")])
     assert res["lines"] == ["a b c"]
-    assert res["deleted"] == [2, 3]
 
 def test_exhash_percent_on_empty_file_is_noop():
     res = exhash("", [("%", "s", "foo", "bar")])
     assert res["lines"] == []
-    assert res["modified"] == []
-    assert res["deleted"] == []
+    assert not res.changed
 
 def test_exhash_dollar_addr1_and_addr2_forms():
     text = "a\nb\nc\n"
@@ -127,21 +121,18 @@ def test_exhash_move_destination_can_use_last_line():
     a1 = lnhash(1, "a")
     res = exhash(text, [(a1, "m", "$")])
     assert res["lines"] == ["b", "c", "a"]
-    assert res["modified"] == [3]
 
 def test_exhash_custom_sw():
     text = "a\n"
     a1 = lnhash(1, "a")
     res = exhash(text, [(a1, ">", "1")], sw=2)
     assert res["lines"] == ["  a"]
-    assert res["modified"] == [1]
 
 def test_exhash_append():
     text = "a\nb\n"
     addr = lnhash(1, "a")
     res = exhash(text, [(addr, "a", "x\ny")])
     assert res["lines"] == ["a", "x", "y", "b"]
-    assert res["modified"] == [2, 3]
 
 def test_exhash_warns_on_ex_style_dot_terminator_for_text_block():
     text = "a\nb\n"
@@ -169,7 +160,6 @@ def test_exhash_insert():
     addr = lnhash(2, "b")
     res = exhash(text, [(addr, "i", "x")])
     assert res["lines"] == ["a", "x", "b"]
-    assert res["modified"] == [2]
 
 def test_exhash_inline_change_preserves_leading_spaces():
     text = "if endline > len(lines):\n"
@@ -204,7 +194,6 @@ def test_exhash_result_supports_dict_access():
     addr = lnhash(1, "foo")
     res = exhash(text, [(addr, "s", "foo", "baz")])
     assert res["lines"] == ["baz", "bar"]
-    assert res["modified"] == [1]
     assert res['text'] == "baz\nbar\n"
 
 def test_exhash_format_diff():
@@ -236,6 +225,12 @@ def test_diff_groups_contiguous_changes():
     assert [r[0] + r.split("|", 2)[2] for r in rows] == [" a", "+d", "+e", " b", " c", "-d", "-e", " f"]
     rows = exhash("c\na\nb\n", [("%", "sort")]).format_diff().splitlines()[2:]
     assert [r[0] + r.split("|", 2)[2] for r in rows] == ["-c", " a", " b", "+c"]
+    # `% c` changing 1 of 20 lines diffs only that line, so truncated reports still show the edit.
+    orig = "\n".join(f"line {i}" for i in range(1, 21)) + "\n"
+    new = "\n".join("LINE 16" if i == 16 else f"line {i}" for i in range(1, 21))
+    res = exhash(orig, [("%", "c", new)])
+    assert [r[0] + r.split("|", 2)[2] for r in res.format_diff(context=0).splitlines()[2:]] == ["-line 16", "+LINE 16"]
+    assert "+16|" in res.report(trunc=True) and "elided" not in res.report(trunc=True)
 
 
 def test_exhash_view():
@@ -254,7 +249,6 @@ def test_exhash_command_iterator():
     a1, a3 = lnhash(1, "a"), lnhash(3, "c")
     res = exhash(text, iter([(a1, "s", "a", "A"), (a3, "s", "c", "C")]))
     assert res["lines"] == ["A", "b", "C"]
-    assert res["modified"] == [1, 3]
 
 def test_exhash_rechecks_hash_before_each_command():
     text = "a\nb\nc\n"
@@ -557,23 +551,19 @@ def test_unexpanded_ipython_variable_is_named_in_path_errors(tmp_path):
         file_exhash(str(tmp_path/'absent.txt'), ("%", "s", "foo", "bar"))
     assert 'unexpanded IPython variable' not in str(e.value)
 
-def test_truncate_diff():
-    short = "--- a\n+++ a\n+1|vN|x\n"
-    assert truncate_diff(short) == short
+def test_report_truncation():
     long_line = "x" * 200
     assert repr(exhash('', [('0|AA|', 'a', long_line)])).splitlines()[-1] == ('+' + lnhash(1, long_line) + long_line)[:MAXLEN] + '…'
-    many = "\n".join(f"+{i}|vN|line {i}" for i in range(1, 41)) + "\n"
-    t = truncate_diff(many)
-    lines = t.splitlines()
-    assert len(lines) == 16 and lines[-1] == "…25 lines elided…"
-    assert lines[:15] == many.splitlines()[:15]
-    assert truncate_diff("") == ""
-    assert truncate_diff(many, max_lines=40) == many
+    ins = exhash("", [("0|AA|", "a", "\n".join(f"line {i}" for i in range(1, 41)))])
+    ins_full = ins.format_diff().splitlines()
+    assert ins.report(trunc=True).splitlines() == ins_full[:15] + ["…27 lines elided…"]
     r = exhash("\n".join(f"x{i}" for i in range(40)) + "\n", [("%", "s", "x", "y", "g")])
     assert "lines elided…" in repr(r) and "lines elided" not in str(r)
     full = r.format_diff().splitlines()
-    assert truncate_diff(r.format_diff()).splitlines() == full[:9] + ["…33 lines elided…"] + full[42:48] + ["…34 lines elided…"]
-    assert truncate_diff(many, max_lines=0) == "…40 lines elided…\n"
+    assert r.report(trunc=True).splitlines() == full[:9] + ["…33 lines elided…"] + full[42:48] + ["…34 lines elided…"]
+    # Hunk boundary at the 1-line remainder elides the second hunk without a dangling `---`.
+    b = exhash("\n".join(f"l{i}" for i in range(1, 21)) + "\n", [(f"{lnhash(1, 'l1')},{lnhash(11, 'l11')}", "d"), ("$", "s", "l20", "L20")])
+    assert b.report(trunc=True).splitlines() == b.format_diff().splitlines()[:14] + ["…4 lines elided…"]
 
 def test_format_diff_maxlen():
     "Capped rows of a changed pair start just before their first difference, so the edit stays visible."
