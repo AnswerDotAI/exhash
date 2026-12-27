@@ -2,19 +2,17 @@
 //!
 //! Shared text/file/notebook editing and command parsing for Rust embedders and the Python APIs/CLIs. Python bindings live in the separate `exhash-py` crate.
 
-mod commands;
 mod engine;
 mod files;
 mod lnhash;
 mod outline;
 mod parse;
 
-pub use commands::{CommandField, command_from_fields};
-pub use engine::{EditResult, MAX_DIFF_LINES, MAXLEN, edit_text, edit_text_with_sw, truncate_diff, with_printed};
+pub use engine::{EditResult, MAXLEN, edit_text, edit_text_with_sw};
 pub use files::*;
 pub use lnhash::{LnHash, format_hash, format_lnhash, line_hash_u16, lnhashview, parse_lnhash};
 pub use outline::{HeadingRow, LinkRow, scan_code, scan_md, scan_md_cells};
-pub use parse::{Address, Command, Subcommand, parse_commands_from_args};
+pub use parse::{Address, Command, CommandField, Subcommand, command_from_fields, parse_commands_from_args};
 
 #[derive(Debug, Clone)]
 pub struct EditError { msg: String }

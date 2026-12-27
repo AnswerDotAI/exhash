@@ -80,8 +80,8 @@ def open_doc(
 
 
 def _lines(src):
-    # Match Rust str::lines: Unicode separators are line content, not line breaks.
-    return src.replace('\r\n','\n').removesuffix('\n').split('\n') if src else []
+    # Match Rust str::lines with bare \r normalized: Unicode separators are line content, not line breaks.
+    return src.replace('\r\n','\n').replace('\r','\n').removesuffix('\n').split('\n') if src else []
 
 class Section(_Verbatim, dict):
     "One document section: numbered child sections, source span, and a verified address"
@@ -276,6 +276,7 @@ class Link:
         url,  # The link target (never shown by `__repr__`; the number stands for it)
         tail, # The rest of the link's line, as context - an llms.txt entry's description
         line, # Document-absolute 1-based line number
+        span=None, # 0-based `(start, end)` character columns on `line`, or None if unaligned
     ): store_attr()
     def __repr__(self): return f'[{self.n}] {self.txt}' + (f': {self.tail}' if self.tail else '')
 
@@ -300,13 +301,14 @@ class _SectionViews(_Verbatim, list):
         if len(self) == 1: return bodies[0]
         return '\n\n'.join(f'# {t}\n{b}' for t,b in zip(self.tokens, bodies))
 
-_LINK_RE = re.compile(r'(?<!\!)\[([^\]]*)\]\(([^)\s]+)\)')
-
-
 def _numbered(line, links):
     "Render `line`'s inline links as `[text][n]` using its `Link` rows, in order"
-    it = iter(links)
-    return _LINK_RE.sub(lambda m: f'[{m[1]}][{next(it).n}]', line)
+    out, pos = [], 0
+    for l in links:
+        if not l.span or l.span[0] < pos: continue
+        out.extend((line[pos:l.span[0]], f'[{l.txt}][{l.n}]'))
+        pos = l.span[1]
+    return ''.join((*out, line[pos:]))
 
 _LANGS = dict(py='python', js='javascript', mjs='javascript', cjs='javascript', ts='typescript', tsx='tsx', rs='rust', zig='zig', swift='swift')
 
@@ -398,7 +400,7 @@ def _parse_nb(src, rm_fenced, path=None):
     for c in nb['cells']:
         cid,ctype = c.get('id',''),c['cell_type']
         text = c['source'] if isinstance(c['source'], str) else ''.join(c['source'])
-        text = text.replace('\r\n', '\n').rstrip('\n')
+        text = text.replace('\r\n', '\n').replace('\r', '\n').rstrip('\n')
         cells.append((cid, ctype, text, dir_tag(c.get('metadata'))))
         starts.append(line)
         line += text.count('\n')+1

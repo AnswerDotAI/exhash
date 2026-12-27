@@ -35,15 +35,6 @@ impl EditResultPy {
     fn hashes(&self) -> Vec<String> { self.0.result.hashes() }
 
     #[getter]
-    fn modified(&self) -> &[usize] { &self.0.result.modified }
-
-    #[getter]
-    fn deleted(&self) -> &[usize] { &self.0.result.deleted }
-
-    #[getter]
-    fn origins(&self) -> &[Option<usize>] { &self.0.result.origins }
-
-    #[getter]
     fn printed(&self) -> &[usize] { &self.0.result.printed }
 
     #[getter]
@@ -73,27 +64,25 @@ impl EditResultPy {
 
     fn __repr__(&self) -> String {
         use std::fmt::Write;
-        let EditResult { lines, modified, deleted, printed, .. } = &self.0.result;
+        let EditResult { lines, printed } = &self.0.result;
         let changed = self.changed();
+        let (body, added, removed) =
+            if changed { self.0.result.report_with_counts(&self.0.original_lines(), &self.0.path, 1, true) } else { (self.0.result.format_printed(), 0, 0) };
         let mut note = format!("{} lines", lines.len());
-        if changed { let _ = write!(note, ", {} modified, {} deleted", modified.len(), deleted.len()); }
+        if changed { let _ = write!(note, ", +{added} -{removed}"); }
         if !printed.is_empty() { let _ = write!(note, ", {} printed", printed.len()); }
         if !changed { note.push_str(", no changes"); }
         let name = self.path().map_or_else(|| format!("EditResult({note})"), |path| format!("FileEditResult({path}: {note})"));
-        let body = if changed { self.0.report(1, true) } else { self.0.result.format_printed() };
         if body.is_empty() { name } else { format!("{name}\n{body}") }
     }
 
     fn __getitem__(slf: &Bound<'_, Self>, key: &str) -> PyResult<Py<PyAny>> {
         match key {
-            "text" | "original_lines" | "lines" | "hashes" | "modified" | "deleted" | "origins" | "printed" => Ok(slf.getattr(key)?.unbind()),
+            "text" | "original_lines" | "lines" | "hashes" | "printed" => Ok(slf.getattr(key)?.unbind()),
             _ => Err(pyo3::exceptions::PyKeyError::new_err(key.to_string())),
         }
     }
 }
-
-#[pyfunction]
-fn truncate_diff(s: &str, max_lines: usize) -> String { ::exhash::truncate_diff(s, max_lines) }
 
 #[pyfunction]
 fn line_hash(line: &str) -> String { ::exhash::format_hash(::exhash::line_hash_u16(line)) }
@@ -108,20 +97,21 @@ fn lnhashview(text: &str, start: Option<usize>, end: Option<usize>) -> PyResult<
     guard("listing lines", || ::exhash::lnhashview(&lines, start, end))?.map_err(value_error)
 }
 
-/// Scan Markdown into `(headings, links, base)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line)`. Lines are 1-based.
+type HeadingTuple = (usize, String, usize, usize);
+type LinkTuple = (usize, String, String, String, usize, Option<(usize, usize)>);
+
+/// Scan Markdown into `(headings, links, base)` tuples for the Python outline layer. Headings are `(level, title, start_line, end_line)`; links are `(n, txt, url, tail, line, span)`. Lines are 1-based; `span` is `(start, end)` character columns on `line` or `None` if unaligned.
 #[pyfunction]
 #[pyo3(signature = (text, rm_fenced=true, cells=Vec::new()))]
-fn md_scan(
-    text: &str, rm_fenced: bool, cells: Vec<(usize, bool)>
-) -> PyResult<(Vec<(usize, String, usize, usize)>, Vec<(usize, String, String, String, usize)>, Option<String>)> {
+fn md_scan(text: &str, rm_fenced: bool, cells: Vec<(usize, bool)>) -> PyResult<(Vec<HeadingTuple>, Vec<LinkTuple>, Option<String>)> {
     let (headings, links, base) = guard("scanning markdown", || ::exhash::scan_md_cells(text, rm_fenced, &cells))?;
     Ok((headings.into_iter().map(|h| (h.level, h.title, h.start_line, h.end_line)).collect(),
-        links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line)).collect(), base))
+        links.into_iter().map(|l| (l.n, l.txt, l.url, l.tail, l.line, l.span)).collect(), base))
 }
 
 /// Scan source code into preorder `(level, title, start_line, end_line)` rows via tree-sitter; `level` is section nesting depth. Lines are 1-based.
 #[pyfunction]
-fn code_scan(text: &str, lang: &str) -> PyResult<Vec<(usize, String, usize, usize)>> {
+fn code_scan(text: &str, lang: &str) -> PyResult<Vec<HeadingTuple>> {
     let rows = guard("scanning code", || ::exhash::scan_code(text, lang))?.map_err(PyValueError::new_err)?;
     Ok(rows.into_iter().map(|h| (h.level, h.title, h.start_line, h.end_line)).collect())
 }
@@ -227,7 +217,7 @@ mod exhash {
     #[pymodule_export]
     use super::{
         _needs_stdin, EditResultPy, code_scan, edit_cell, edit_cell_argv, edit_file_argv, edit_files, exhash_argv, line_hash, lnhash, lnhashview, md_scan,
-        py_exhash, render, truncate_diff, view_cell, view_cells, view_file,
+        py_exhash, render, view_cell, view_cells, view_file,
     };
     #[pymodule_export] const MAXLEN: usize = ::exhash::MAXLEN;
 }

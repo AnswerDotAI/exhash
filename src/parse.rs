@@ -1,8 +1,7 @@
-use fancy_regex::{Regex, RegexBuilder};
+use fancy_regex::{Expr, Regex, RegexBuilder};
 use std::{io::BufRead, sync::LazyLock};
 
 use crate::EditError;
-use crate::commands::{global, subcommand, text_command};
 use crate::lnhash::{LnHash, parse_lnhash_prefix};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +60,86 @@ impl Subcommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct Subst { pub re: Regex, pub replacement: String, pub limit: usize }
+pub struct Subst { pub re: Regex, pub replacement: String, pub limit: usize, pub multiline: bool }
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CommandField { Str(String), Seq(Vec<CommandField>) }
+
+pub fn command_from_fields(fields: &[CommandField]) -> Result<Command, EditError> {
+    let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields else {
+        return Err(EditError::new("command must start with (address, op) strings"));
+    };
+    let (addr1, addr2, tail) = parse_addresses(addr)?;
+    at_end(tail)?;
+    build_command(addr1, addr2, subcommand_from_fields(op, rest)?)
+}
+
+pub(crate) fn subcommand_from_fields(op: &str, fields: &[CommandField]) -> Result<Subcommand, EditError> {
+    if let "g" | "g!" | "v" = op {
+        let [CommandField::Str(pattern), CommandField::Seq(inner)] = fields else {
+            return Err(EditError::new(format!("{op} takes (pattern, (subcommand, ...))")));
+        };
+        let [CommandField::Str(iop), irest @ ..] = inner.as_slice() else { return Err(EditError::new("global subcommand must start with an op string")); };
+        return global(op, pattern, subcommand_from_fields(iop, irest)?);
+    }
+    let fields = fields.iter().map(|f| match f {
+        CommandField::Str(s) => Ok(s.as_str()), CommandField::Seq(_) => Err(EditError::new(format!("{op} fields must be strings")))
+    }).collect::<Result<Vec<_>, _>>()?;
+    subcommand(op, &fields)
+}
+
+/// Build any operation but a global from its fields.
+fn subcommand(op: &str, fields: &[&str]) -> Result<Subcommand, EditError> {
+    Ok(match (op, fields) {
+        ("d", []) => Subcommand::Delete,
+        ("p", []) => Subcommand::Print,
+        ("j", []) => Subcommand::Join,
+        ("sort", []) => Subcommand::Sort,
+        ("a" | "i" | "c", [text]) => text_command(op, split_text_payload(text)),
+        ("s", [pattern, replacement]) => Subcommand::Substitute(subst(pattern, replacement, "")?),
+        ("s", [pattern, replacement, flags]) => Subcommand::Substitute(subst(pattern, replacement, flags)?),
+        ("y", [source, dest]) if source.chars().count() == dest.chars().count() => Subcommand::Transliterate { source: (*source).into(), dest: (*dest).into() },
+        ("y", [_, _]) => return Err(EditError::new("transliterate source and destination must have the same number of characters")),
+        ("m" | "t", [dest]) => {
+            let (addr, rest) = parse_address(dest)?;
+            at_end(rest)?;
+            transfer(op, addr)?
+        }
+        (">" | "<", [] | [_]) => {
+            let levels = fields.first().map_or("", |s| s.trim());
+            let levels = if levels.is_empty() { 1 } else { levels.parse().map_err(|_| EditError::new(format!("invalid number: {levels:?}")))? };
+            if op == ">" { Subcommand::Indent { levels } } else { Subcommand::Dedent { levels } }
+        }
+        _ => {
+            let usage = match op {
+                "d" | "p" | "j" | "sort" => "no fields", "a" | "i" | "c" => "(text)", "s" => "(pattern, replacement[, flags])", "y" => "(source, dest)",
+                "m" | "t" => "(destination)", ">" | "<" => "([levels])", _ => return Err(EditError::new(format!("unknown command: {op}")))
+            };
+            return Err(EditError::new(format!("{op} takes {usage}, not {} field(s)", fields.len())));
+        }
+    })
+}
+
+/// `a`, `i` or `c` with its lines.
+fn text_command(op: &str, lines: Vec<String>) -> Subcommand {
+    match op { "a" => Subcommand::Append(lines), "i" => Subcommand::Insert(lines), _ => Subcommand::Change(lines) }
+}
+
+/// `g`, or its inverses `g!` and `v`.
+fn global(op: &str, pattern: &str, cmd: Subcommand) -> Result<Subcommand, EditError> {
+    if matches!(cmd, Subcommand::Global { .. }) { return Err(EditError::new("global commands cannot nest")); }
+    Ok(Subcommand::Global { invert: op != "g", re: build_regex(pattern, false)?, cmd: Box::new(cmd) })
+}
+
+/// `m` or `t` to the line after `dest`.
+pub(crate) fn transfer(op: &str, dest: Address) -> Result<Subcommand, EditError> {
+    match dest {
+        Address::WholeFile => Err(EditError::new(format!("destination % is not allowed for {op}"))),
+        Address::Line(n) => Err(EditError::new(format!("destination {n} for {op} needs a hash (lineno|hash|)"))),
+        _ => Ok(if op == "m" { Subcommand::Move { dest } } else { Subcommand::Copy { dest } }),
+    }
+}
 
 /// Parse commands from CLI argv, reading one multiline text block from `stdin` through EOF.
 ///
@@ -77,7 +155,7 @@ pub fn parse_commands_from_args(args: &[String], stdin: &mut impl BufRead) -> Re
 }
 
 /// Split an `a`/`i`/`c` payload into lines at each newline.
-pub(crate) fn split_text_payload(text: &str) -> Vec<String> { text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect() }
+fn split_text_payload(text: &str) -> Vec<String> { text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect() }
 
 /// Supplies the text of an `a`, `i` or `c` command that has none inline.
 type ReadText<'a> = &'a mut dyn FnMut() -> Result<Vec<String>, EditError>;
@@ -97,13 +175,6 @@ fn parse_addresses(input: &str) -> Result<(Address, Option<Address>, &str), Edit
 
 pub(crate) fn at_end(rest: &str) -> Result<(), EditError> {
     if rest.trim().is_empty() { Ok(()) } else { Err(EditError::new(format!("unexpected trailing characters in address: {rest:?}"))) }
-}
-
-/// Build a command from an address string and an already-built subcommand (the tuple form).
-pub(crate) fn command_from_parts(addr: &str, cmd: Subcommand) -> Result<Command, EditError> {
-    let (addr1, addr2, rest) = parse_addresses(addr)?;
-    at_end(rest)?;
-    build_command(addr1, addr2, cmd)
 }
 
 /// Check that the addresses suit each other and `cmd`.
@@ -133,13 +204,6 @@ pub(crate) fn parse_address(input: &str) -> Result<(Address, &str), EditError> {
     Ok((Address::LnHash(lh), rest))
 }
 
-/// Parse an address that makes up the whole of `input`.
-pub(crate) fn parse_whole_address(input: &str) -> Result<Address, EditError> {
-    let (addr, rest) = parse_address(input)?;
-    at_end(rest)?;
-    Ok(addr)
-}
-
 /// Parse the compact form of an operation, such as `s/foo/bar/g`.
 fn parse_subcommand(input: &str, read_text: ReadText) -> Result<Subcommand, EditError> {
     let input = input.trim_start();
@@ -161,15 +225,25 @@ fn parse_subcommand(input: &str, read_text: ReadText) -> Result<Subcommand, Edit
 }
 
 /// Check a substitution's flags, pattern and replacement.
-pub(crate) fn subst(pattern: &str, replacement: &str, flags: &str) -> Result<Subst, EditError> {
+fn subst(pattern: &str, replacement: &str, flags: &str) -> Result<Subst, EditError> {
     if let Some(flag) = flags.trim().chars().find(|c| !matches!(c, 'g' | 'i')) { return Err(EditError::new(format!("unknown substitute flag: {flag}"))); }
     if pattern.is_empty() { return Err(EditError::new("substitute pattern may not be empty")); }
     let re = build_regex(pattern, flags.contains('i'))?;
     verify_template(&re, replacement)?;
-    Ok(Subst { re, replacement: replacement.into(), limit: usize::from(!flags.contains('g')) })
+    Ok(Subst { re, replacement: replacement.into(), limit: usize::from(!flags.contains('g')), multiline: matches_newline(pattern) })
 }
 
-pub(crate) fn build_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, EditError> {
+fn matches_newline(pat: &str) -> bool {
+    fn has_nl(e: &Expr) -> bool {
+        match e {
+            Expr::Any { newline: true, .. } | Expr::GeneralNewline { .. } => true, Expr::Literal { val, .. } => val.contains('\n'),
+            Expr::Delegate { inner, .. } => inner.contains('\n') && regex::Regex::new(inner).is_ok_and(|r| r.is_match("\n")), _ => e.children_iter().any(has_nl)
+        }
+    }
+    Expr::parse_tree(pat).is_ok_and(|t| has_nl(&t.expr))
+}
+
+fn build_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, EditError> {
     RegexBuilder::new(pattern).case_insensitive(case_insensitive).build().map_err(|e| EditError::new(format!("invalid regex: {e}")))
 }
 

@@ -17,12 +17,12 @@ from pathlib import Path
 from fastcore.basics import fail_clean, PrettyString
 from .exhash import line_hash as _line_hash, lnhash as _lnhash, lnhashview as _lnhashview, exhash as _exhash
 from .exhash import view_file as _view_file, view_cell as _view_cell, view_cells as _view_cells
-from .exhash import edit_files as _edit_files, edit_cell as _edit_cell, truncate_diff as _truncate_diff, render as _render_edits, EditResultPy as FileEditResult, MAXLEN
+from .exhash import edit_files as _edit_files, edit_cell as _edit_cell, render as _render_edits, EditResultPy as FileEditResult, MAXLEN
 
 __all__ = [
     "lnhashview", "lnhashview_file", "lnhashview_cell", "lnhashview_cells", "LnhashView",
     "exhash", "file_exhash", "cell_exhash", "FileEditResult", "FileSetEditResult",
-    "line_hash", "lnhash", "truncate_diff",
+    "line_hash", "lnhash",
 ]
 
 _STDEXCS = (ValueError, OSError, KeyError)
@@ -119,12 +119,9 @@ def exhash(
     - `text`: unchanged input verbatim, or edited lines joined with LF and the original final newline if any lines remain
     - `lines`: list of output lines
     - `hashes`: lnhash for each output line
-    - `modified`: 1-based line numbers of modified or added lines
-    - `deleted`: 1-based line numbers of removed lines (in original)
-    - `origins`: for each output line, its 1-based original line number (`None` if inserted)
     - `printed`: 1-based line numbers explicitly addressed by `p`
 
-    Call `res.format_diff(context=1)` for a unified-diff summary where each changed block shows all removed lines before all added lines. `maxlen=n` caps each diff row at `n` characters plus `…`; paired equal-length `-`/`+` runs start 20 characters before their first difference with `…` after the address. Lines addressed by `p` are excluded from the diff and returned untruncated by `res.format_printed()`. `str(res)` and `repr(res)` show the diff followed by `# printed` and any printed lines (or printed lines alone when unchanged). With `inplace=True`, `file_exhash` and `cell_exhash` return that rendered output as a string with the diff capped via `format_diff(maxlen=MAXLEN)` and `truncate_diff`.
+    Call `res.format_diff(context=1)` for a unified-diff summary where each changed block shows all removed lines before all added lines. `maxlen=n` caps each diff row at `n` characters plus `…`; paired equal-length `-`/`+` runs start 20 characters before their first difference with `…` after the address. Lines addressed by `p` are excluded from the diff and returned untruncated by `res.format_printed()`. `str(res)` and `repr(res)` show the diff followed by `# printed` and any printed lines (or printed lines alone when unchanged). With `inplace=True`, `file_exhash` and `cell_exhash` return that rendered output as a string with the diff capped at `MAXLEN` characters per row and 15 diff lines.
     """
     return _exhash(text, *_tuples(cmds), sw=sw)
 
@@ -147,7 +144,7 @@ def file_exhash(
 
     A range must stay within one file or cell. An `m`/`t` destination without a prefix inherits it from the first address rather than `path`, so qualify both ends whenever the source is qualified. Escape literal colons in filenames as `\:` and backslashes as `\\`. Plain numeric `p` ranges (and `g`/`g!`/`v` with `("p",)` subcommand) clamp `end` at EOF when `start` is in range; edit commands stay strict. Missing files act as empty buffers only for commands valid on empty buffers (`0|AA|` with `a`/`i`, or as an `m`/`t` destination) and create missing parent directories; missing cells always raise `KeyError`.
 
-    With `inplace=True`, changed files are written only after every command succeeds. Returns each target's diff (capped at 180 characters and 15 lines via `format_diff(maxlen=MAXLEN)` and `truncate_diff`) followed by untruncated `p` lines under `# printed`, a bare `lnhashview` for single-target `p`-only calls, `# file <path>` / `# cell <id>` sections for multi-target `p`-only calls, or `none: No changes.` when nothing changed or printed. With `inplace=False`, writes nothing and returns a `FileSetEditResult` indexed by `res[path]` (or `'path:cellid'` for cells).
+    With `inplace=True`, changed files are written only after every command succeeds. Returns each target's diff (capped at 180 characters and 15 lines) followed by untruncated `p` lines under `# printed`, a bare `lnhashview` for single-target `p`-only calls, `# file <path>` / `# cell <id>` sections for multi-target `p`-only calls, or `none: No changes.` when nothing changed or printed. With `inplace=False`, writes nothing and returns a `FileSetEditResult` indexed by `res[path]` (or `'path:cellid'` for cells).
     """
     if isinstance(path, tuple): cmds, default_path = (path, *cmds), ''
     else: default_path = '' if path is None else str(path)
@@ -211,11 +208,6 @@ def line_hash(line:str)->str:
 def lnhash(lineno:int, line:str)->str:
     "Return an lnhash address `lineno|hash|` for `line` (without trailing newline) at 1-based `lineno`."
     return _lnhash(lineno, line)
-
-
-def truncate_diff(s:str, max_lines:int=15)->str:
-    "Cap diff rows to `max_lines` (excluding elision markers), sharing each changed block's budget between removals and additions and marking omitted runs in place."
-    return _truncate_diff(s, max_lines)
 
 
 from .outline import *

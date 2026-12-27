@@ -142,6 +142,15 @@ def test_links():
     assert repr(d.view()) == str(d.view())              # displays unescaped, ready to read bare
     assert d.view(lnhashs=True).splitlines()[2].endswith('Start with the [install](install.md): five minutes.')  # address modes: stored lines
     assert open_doc('Café — [a](a.md) and [b](b.md)').text == 'Café — [a][1] and [b][2]'
+    assert open_doc('See [hello\nworld](https://example.com) and [ok](ok.md)').text == 'See [hello\nworld](https://example.com) and [ok][1]'
+    div = open_doc('::: note\n## DivH\n:::\n::: {.callout-note}\n## CallH\n:::\n> # QuoteH\n- # ListH\n')
+    assert [n.title for n in div.paths()] == ['DivH', 'CallH']
+    r_doc = open_doc('line1\r# H2\r[a](a.md)')
+    assert r_doc[1].title == 'H2' and r_doc.links()[0].txt == 'a'
+    fd = open_doc('> ```md\n> # QuoteH\n> [q](q.md)\n> ```\n\n   ```md\n    # IndH\n    [i](i.md)\n   ```\n\n```md\n---\nkey: [fm](fm.md)\n---\n# After\n```\n', rm_fenced=False)
+    assert [n.title for n in fd.paths()] == ['IndH', 'After']
+    assert [l.txt for l in fd.links()] == ['q', 'i', 'fm']
+    assert '> [q][1]' in fd.text and '    [i][2]' in fd.text
 
 
 def test_view_tokens():
@@ -308,6 +317,8 @@ def test_nb_outline():
     assert d.search('field')[0].address == f'eeee5555:{lnhash(3, "One line per field.")}'
     legacy = open_doc(dict(cells=[dict(cell_type='markdown', source='# Weather')]))
     assert legacy.view(legacy[1].token)[0] is legacy[1]
+    fm_nb = open_doc(_nb([('a1', 'markdown', '---\nkey: [c0](c0.md)\n---\n# Top'), ('b2', 'markdown', '---\nkey: [fm](fm.md)\n---\n## Tail')]), lang='ipynb')
+    assert [l.txt for l in fm_nb.links()] == ['c0', 'fm'] and fm_nb.find('Tail').cell_id == 'b2'
 
 
 SWIFT_SRC = '''import Foundation
@@ -345,6 +356,8 @@ def test_base_url():
     assert doc[1][1].title == 'Mods' and doc.links()[0].txt == 'Core'
     assert _parse_md(raw, base=Path('llms.txt')).base == 'https://ex.org/docs/'
     assert open_doc('# T\n\n## S\n\nBase URL: https://late.example/\n').base is None
+    ind = open_doc('# T\n\n  ## Ind\n\nBase URL: https://late.example/\n')
+    assert [n.title for n in ind.paths()] == ['T', 'Ind'] and ind.base is None
 
 
 @pytest.mark.slow

@@ -1,7 +1,6 @@
 //! File and notebook orchestration, independent of Python. All commands are validated/applied in memory before any writes; this is not a multi-file transaction.
-use crate::commands::{subcommand_from_fields, transfer};
 use crate::engine::Engine;
-use crate::parse::{at_end, build_command, parse_address};
+use crate::parse::{at_end, build_command, parse_address, subcommand_from_fields, transfer};
 use crate::{Address, Command, CommandField, EditError, EditResult};
 use io::ErrorKind;
 use regex::Regex;
@@ -314,10 +313,7 @@ fn journal<'a>(edits: impl IntoIterator<Item = (&'a Target, &'a FileEdit)>) -> i
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let mut records = Vec::new();
     for (target, e) in edits {
-        let diff = e.format_diff(0);
-        // A bare `---` row separates hunks. Every other row starts with its marker and a line number.
-        let rows = diff.lines().skip(2).filter(|l| *l != "---");
-        let (added, removed) = rows.fold((0, 0), |(a, r), l| match l.as_bytes().first() { Some(b'+') => (a + 1, r), Some(b'-') => (a, r + 1), _ => (a, r) });
+        let (diff, added, removed) = e.result.render_diff(&e.original_lines(), &e.path, 0, None, None);
         let path = path::absolute(&target.path).map_or_else(|_| target.path.clone(), |p| p.to_string_lossy().into_owned());
         let record = serde_json::json!({"time": time, "author": author, "path": path, "cell": e.cell, "added": added, "removed": removed, "diff": diff});
         writeln!(records, "{record}")?;
