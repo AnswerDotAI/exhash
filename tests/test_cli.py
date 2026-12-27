@@ -15,12 +15,13 @@ def diff(path, body): return f"--- {path}\n+++ {path}\n{body}"
 
 def test_lnhashview_basic_and_range(tmp_path):
     f = tmp_path / "f.txt"
-    f.write_text("alpha\nbeta\n\ngamma\n")
+    f.write_bytes(b"alpha\rbeta\r\n\ngamma\n")
     out = runlv([str(f)])
     assert out.returncode == 0
     assert out.stdout == "".join(s + "\n" for s in (
         f"{lnhash(1, 'alpha')}alpha", f"{lnhash(2, 'beta')}beta",
         f"{lnhash(3, '')}", f"{lnhash(4, 'gamma')}gamma"))
+    assert runlv([str(f), "2"]).stdout == f"{lnhash(2, 'beta')}beta\n"
     out = runlv([str(f), "2", "3"])
     assert out.stdout == f"{lnhash(2, 'beta')}beta\n{lnhash(3, '')}\n"
     out = runlv([str(f), "2", "260"])
@@ -168,6 +169,10 @@ def test_stdin_mode_edits_and_prints_full_file():
     assert out.returncode == 0
     assert out.stdout == f'{lnhash(1, "baz")}baz\n{lnhash(2, "bar")}bar\n'
     assert run(['--stdin', '-', '%c'], input='foo\n').returncode == 2
+
+def test_open_stdin_as_markdown():
+    out = subprocess.run(['exhash-open','-','--nums'], input='https://\n# Local\n', text=True, capture_output=True)
+    assert out.returncode == 0 and '2: # Local' in out.stdout
 
 def test_tilde_expansion(tmp_path):
     import os, subprocess

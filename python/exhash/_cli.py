@@ -1,11 +1,37 @@
 "Console-script entry points for exhash tools."
-import argparse, re, sys
+import re, sys
 from pathlib import Path
 from fastcore.script import call_parse
+from fastcore.meta import delegates
+from .outline import open_doc, _parse_md
 
 from .exhash import _needs_stdin, exhash_argv as _exhash_argv, lnhashview as _lnhashview, edit_file_argv as _edit_file_argv, edit_cell_argv as _edit_cell_argv
 
-EXHASH_USAGE = """\
+def _die(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+def _edit(edit, commands, *target,
+    dry_run:bool=False, # Show changes without writing
+    sw:int=4,           # Shift width for < and >
+    stdin:bool=False,   # Read document from stdin (file must be '-') and print all lines with hashes
+):
+    try:
+        need = _needs_stdin(commands)
+        if stdin:
+            if target[0]!='-': _die("with --stdin, file must be '-'", 2)
+            if need: _die('commands requiring text blocks (a/i/c) are not supported with --stdin', 2)
+            res = _exhash_argv(sys.stdin.read(), commands, sw=sw)
+            for h,line in zip(res.hashes, res.lines): print(f"{h}{line}")
+        else:
+            res = edit(*target, commands, sys.stdin.read() if need else "", sw, not dry_run)
+            sys.stdout.write(str(res))
+    except (ValueError, KeyError, OSError, OverflowError) as e: _die(str(e), 2)
+
+@call_parse
+@delegates(_edit)
+def exhash_main(file:str, *commands, **kwargs):
+    """\
 Verified line-addressed file editor using lnhash addresses.
 
 ADDRESSING
@@ -20,68 +46,27 @@ COMMANDS
   from stdin through EOF)   j join   m/t move/copy to dest   >/< indent/dedent
   sort   p print   g/pat/cmd, g!/pat/cmd, v/pat/cmd global
 """
+    _edit(_edit_file_argv, commands, file, **kwargs)
 
-LNHASHVIEW_USAGE = ("Usage: lnhashview <file> [start_line [end_line]]\n\n"
-    "Prints lines as: <lineno>|<hash>|<content>; start_line/end_line are 1-based inclusive.")
-
-EXHASH_CELL_USAGE = """\
+@call_parse
+@delegates(_edit, but='stdin')
+def exhash_cell_main(file:str, cell_id:str, *commands, **kwargs):
+    """\
 Apply compact exhash commands to one notebook cell. Put the verified address and
 operation in one argument, for example '3|7v|s/old/new/' or '3|7v|d'.
 
 Multiline a/i/c text blocks use a command such as '3|7v|c'. The one command
 that reads a text block consumes stdin through EOF. Every input line is literal.
 """
+    _edit(_edit_cell_argv, commands, file, cell_id, **kwargs)
 
-
-def _die(msg, code=1):
-    print(msg, file=sys.stderr)
-    sys.exit(code)
-
-def _read_text_or_die(path):
-    data = Path(path).expanduser().read_bytes()
-    if b"\0" in data: _die("error: binary file rejected (NUL byte found)")
-    try: return data.decode("utf-8")
+@call_parse(pos=['start','end'])
+def lnhashview_main(file:Path, start:int=None, end:int=None):
+    "Print lineno|hash|content for the file, one line or an inclusive range."
+    try: text = file.expanduser().read_text(encoding='utf-8')
     except UnicodeDecodeError: _die("error: non-UTF8 file rejected")
-
-def _edit(argv, cell):
-    help_text = EXHASH_CELL_USAGE if cell else EXHASH_USAGE
-    p = argparse.ArgumentParser(description=help_text, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
-    p.add_argument('--dry-run', action='store_true', help='Show changes on stdout without writing')
-    p.add_argument('--sw', type=int, default=4, help='Shift width for < and > (default 4)')
-    if not cell: p.add_argument('--stdin', action='store_true', help="Read input from stdin (file must be '-') and print all lines with hashes")
-    p.add_argument('file')
-    if cell: p.add_argument('cell_id')
-    p.add_argument('commands', nargs='*')
-    a = p.parse_args(argv)
-    try:
-        need = _needs_stdin(a.commands)
-        if not cell and a.stdin:
-            if a.file!='-': p.error("with --stdin, file must be '-'")
-            if need: p.error('commands requiring text blocks (a/i/c) are not supported with --stdin')
-            res = _exhash_argv(sys.stdin.read(), a.commands, sw=a.sw)
-            for h,line in zip(res.hashes, res.lines): print(f"{h}{line}")
-        else:
-            edit = _edit_cell_argv if cell else _edit_file_argv
-            target = (a.file,a.cell_id) if cell else (a.file,)
-            res = edit(*target, a.commands, sys.stdin.read() if need else "", a.sw, not a.dry_run)
-            sys.stdout.write(str(res))
-    except (ValueError, KeyError, OSError, OverflowError) as e: p.error(str(e))
-
-def exhash_main(argv=None): return _edit(argv, False)
-
-
-def lnhashview_main(argv=None):
-    "Entry point for the `lnhashview` console script."
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or len(argv) > 3: _die(LNHASHVIEW_USAGE, 2)
-    file = argv[0]
-    def _int(v, name):
-        try: return int(v)
-        except ValueError: _die(f"error: {name} must be an integer", 2)
-    start = _int(argv[1], "start_line") if len(argv) > 1 else None
-    end = _int(argv[2], "end_line") if len(argv) > 2 else None
-    text = _read_text_or_die(file)
-    if start is not None and end is None: end = start  # single arg shows just that line
+    if '\0' in text: _die("error: binary file rejected (NUL byte found)")
+    if end is None: end = start
     for line in _lnhashview(text, start, end): print(line)
 
 
@@ -102,14 +87,9 @@ def lnhashview_cell_main(
     except Exception as e: _die(f"error: {e}")
 
 
-def exhash_cell_main(argv=None): return _edit(argv, True)
-
-
 def _open_doc(src):
-    from . import open_doc
-    if src == '-': return open_doc(sys.stdin.read())
-    if re.match(r'https?://', src): return open_doc(src)
-    return open_doc(fname=src)
+    if src == '-': return _parse_md(sys.stdin.read())
+    return open_doc(src if re.match(r'https?://', src) else Path(src))
 
 
 @call_parse(pos=['token'])
