@@ -16,7 +16,7 @@ src/
   lnhash.rs       lnhash hashing/formatting/parsing
   parse.rs        compact and structured command parsing (argv and tuple modes)
   files.rs        file/cell paths, notebook JSON, views, edit/write orchestration, per-target reports
-py/src/lib.rs     PyO3 bindings (incl. exhash_argv used by the CLI)
+py/src/lib.rs     PyO3 bindings (incl. edit_argv used by the CLI)
 python/exhash/
   __init__.py     Python validation and result wrappers
   _cli.py         exhash/lnhashview console-script entry points
@@ -56,10 +56,10 @@ Rust `edit_files` resolves `path:` and notebook-cell prefixes to buffer indices.
 
 Every command succeeds before writes begin. An OS write failure can leave earlier writes completed. Each notebook is read and written at most once. The writer preserves notebook source form, metadata, outputs and trailing newlines. JSON uses arbitrary-precision numbers to avoid rounding unrelated notebook metadata.
 Python `file_exhash` and `cell_exhash` are thin adapters over this core.
-When `EDIT_JOURNAL` names a directory, `files.rs`'s `journal` records each changed target before any write, in `Files::finish`, which `edit_files`, `edit_cell` and `edit_file_argv` share. One call's records go to the author's `<author>.jsonl` in a single append. The `added` and `removed` counts come from the same diff pass as `diff`. `fastcore.tools.journal` reads the files back, one JSON object per line.
+When `EDIT_JOURNAL` names a directory, `files.rs`'s `journal` records each changed target before any write, in `Files::finish`, which `edit_files`, `edit_cell` and `edit_file` share. One call's records go to the author's `<author>.jsonl` in a single append. The `added` and `removed` counts come from the same diff pass as `diff`. `fastcore.tools.journal` reads the files back, one JSON object per line.
 File views and `file_exhash` normalize CR, CRLF, and LF line endings on read. Unicode separators remain line content, and Python result wrappers use the Rust engine's original lines so no-op detection and diffs agree. No-op file edits leave the original bytes untouched.
 `lnhashview` range requests clamp `end` past EOF to the last available line, while invalid `start` values still error.
-`EditResult::format_diff_with_maxlen` caps diff rows and chooses where a capped row of a changed pair starts. The Python reprs and the `file_exhash`/`cell_exhash` return values call it with `MAXLEN`. `EditResult::report(..., trunc=True)` also caps the diff at 15 rows, sharing each changed block's budget between removals and additions.
+`EditResult::format_diff` delegates to `similar::TextDiff::unified_diff`. `EditResult::report(..., trunc=True)` caps displayed diffs at 15 lines and `MAXLEN` characters per row.
 `EditResult::format_diff` never includes the lines addressed by `p`. `EditResult::format_printed` renders them as a bare view with uncapped rows. The Python wrappers and the CLI show the diff, then a `# printed` header, then that view.
 
 ## Release
@@ -96,7 +96,7 @@ editing, notebook serialization, and file writes to the extension. `lnhashview` 
 The Rust core takes commands two ways:
 
 - Structural (PyO3 `exhash` binding): the Python wrapper checks that each command is a tuple and passes it through; `parse.rs` builds `Command`/`Subcommand` values directly (`command_from_fields`), with no string round-trip. Global commands carry their subcommand as a nested tuple; text fields are verbatim, so there is no delimiter choice or escaping anywhere on this path. A trailing `.` line in an `a/i/c` payload is literal text and the binding warns about this common mistake.
-- Compact ex-style strings, where strings are the input medium: `parse_commands_from_args(&[String], &mut BufRead)`, used by the `exhash` CLI via the `exhash_argv` binding. Each arg is a command. Single-line `a/i/c` text may be inline. One command may instead read a multiline text block from stdin through EOF.
+- Compact ex-style strings, where strings are the input medium: `parse_commands_from_args(&[String], impl FnOnce() -> Result<String, EditError>)`, used by the `exhash` CLI via the `edit_argv` binding. Each arg is a command. Single-line `a/i/c` text may be inline. One command may instead read a multiline text block from stdin through EOF.
 
 Both modes check operation fields inside `parse.rs` and validate addresses with `parse::build_command`.
 `files.rs` resolves file-qualified addresses and notebook cell prefixes, and calls `parse::subcommand_from_fields`, `parse::transfer`, and `parse::build_command`.

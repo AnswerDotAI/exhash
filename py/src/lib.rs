@@ -1,11 +1,8 @@
-use ::exhash::{EditResult, FileEdit, FileError};
-use std::io::Cursor;
+use ::exhash::{Command, CommandField, EditError, EditResult, FileEdit, FileError, command_from_fields};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pyo3::exceptions::{PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
-
-use ::exhash::{Command, CommandField, Subcommand, command_from_fields};
 
 /// Run a panic-prone pure-Rust step, converting any panic into a clean `RuntimeError` instead of surfacing pyo3's `BaseException`-derived `PanicException`.
 fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
@@ -47,12 +44,10 @@ impl EditResultPy {
     fn changed(&self) -> bool { self.0.changed() }
 
     #[getter]
-    fn text(&self) -> String { ::exhash::edited_text(&self.0.original_text, &self.0.result.lines) }
+    fn text(&self) -> String { self.0.text() }
 
-    #[pyo3(signature = (context=1, maxlen=None))]
-    fn format_diff(&self, py: Python<'_>, context: usize, maxlen: Option<usize>) -> PyResult<Py<PyAny>> {
-        pretty_string(py, self.0.format_diff_with_maxlen(context, maxlen))
-    }
+    #[pyo3(signature = (context=1))]
+    fn format_diff(&self, py: Python<'_>, context: usize) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.format_diff(context)) }
 
     fn format_printed(&self, py: Python<'_>) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.result.format_printed()) }
 
@@ -66,8 +61,7 @@ impl EditResultPy {
         use std::fmt::Write;
         let EditResult { lines, printed } = &self.0.result;
         let changed = self.changed();
-        let (body, added, removed) =
-            if changed { self.0.result.report_with_counts(&self.0.original_lines(), &self.0.path, 1, true) } else { (self.0.result.format_printed(), 0, 0) };
+        let (body, added, removed) = if changed { self.0.report_with_counts(1, true) } else { (self.0.result.format_printed(), 0, 0) };
         let mut note = format!("{} lines", lines.len());
         if changed { let _ = write!(note, ", +{added} -{removed}"); }
         if !printed.is_empty() { let _ = write!(note, ", {} printed", printed.len()); }
@@ -134,18 +128,11 @@ fn parse_tuples(py: Python<'_>, cmds: Vec<Vec<PyField>>) -> PyResult<Vec<Command
     Ok(parsed)
 }
 
-fn parse_argv(cmds: &[String], text_block: &str) -> PyResult<Vec<Command>> {
-    guard("parsing commands", || ::exhash::parse_commands_from_args(cmds, &mut Cursor::new(text_block.as_bytes())))?.map_err(value_error)
-}
+fn read_stdin(py: Python<'_>) -> PyResult<String> { py.import("sys")?.getattr("stdin")?.call_method0("read")?.extract() }
 
 fn edit_text(text: &str, cmds: &[Command], sw: usize) -> PyResult<EditResultPy> {
     let result = guard("applying edits", || ::exhash::edit_text_with_sw(text, cmds, sw))?.map_err(value_error)?;
     Ok(EditResultPy(FileEdit { path: String::new(), cell: None, original_text: text.into(), result }))
-}
-
-fn edit_cell_commands(path: &str, cell_id: &str, cmds: &[Command], sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    let edit = guard("editing a cell", || ::exhash::edit_cell(path, cell_id, cmds, sw, inplace))?.map_err(file_error)?;
-    Ok(EditResultPy(edit))
 }
 
 #[pyfunction]
@@ -153,8 +140,22 @@ fn edit_cell_commands(path: &str, cell_id: &str, cmds: &[Command], sw: usize, in
 fn py_exhash(py: Python<'_>, text: &str, cmds: Vec<Vec<PyField>>, sw: usize) -> PyResult<EditResultPy> { edit_text(text, &parse_tuples(py, cmds)?, sw) }
 
 #[pyfunction]
-#[pyo3(signature = (text, cmds, text_block="", sw=4))]
-fn exhash_argv(text: &str, cmds: Vec<String>, text_block: &str, sw: usize) -> PyResult<EditResultPy> { edit_text(text, &parse_argv(&cmds, text_block)?, sw) }
+#[pyo3(signature = (cmds, path=None, cell_id=None, sw=4, inplace=true))]
+fn edit_argv(py: Python<'_>, cmds: Vec<String>, path: Option<&str>, cell_id: Option<&str>, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
+    let mut err = None;
+    let cmds = guard("parsing commands", || {
+        ::exhash::parse_commands_from_args(&cmds, || {
+            if path.is_none() { return Err(EditError::new("commands requiring text blocks (a/i/c) are not supported with --stdin")); }
+            read_stdin(py).map_err(|e| { err = Some(e); EditError::new("") })
+        })
+    })?;
+    let cmds = err.map_or_else(|| cmds.map_err(value_error), Err)?;
+    match (path, cell_id) {
+        (None, _) => edit_text(&read_stdin(py)?, &cmds, sw),
+        (Some(path), Some(id)) => Ok(EditResultPy(guard("editing a cell", || ::exhash::edit_cell(path, id, &cmds, sw, inplace))?.map_err(file_error)?)),
+        (Some(path), None) => Ok(EditResultPy(guard("editing a file", || ::exhash::edit_file(path, &cmds, sw, inplace))?.map_err(file_error)?)),
+    }
+}
 
 fn value_error(error: impl ToString) -> PyErr { PyValueError::new_err(error.to_string()) }
 
@@ -195,29 +196,15 @@ fn render(results: Vec<PyRef<'_, EditResultPy>>, context: usize, trunc: bool) ->
 #[pyfunction]
 #[pyo3(signature = (path, cell_id, commands, sw=4, inplace=true))]
 fn edit_cell(py: Python<'_>, path: &str, cell_id: &str, commands: Vec<Vec<PyField>>, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    edit_cell_commands(path, cell_id, &parse_tuples(py, commands)?, sw, inplace)
-}
-#[pyfunction]
-fn _needs_stdin(cmds: Vec<String>) -> PyResult<bool> { Ok(parse_argv(&cmds, "")?.iter().filter_map(|c| text_block(&c.cmd)).any(<[String]>::is_empty)) }
-#[pyfunction]
-#[pyo3(signature = (path, cell_id, cmds, text_block="", sw=4, inplace=true))]
-fn edit_cell_argv(path: &str, cell_id: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    edit_cell_commands(path, cell_id, &parse_argv(&cmds, text_block)?, sw, inplace)
-}
-
-#[pyfunction]
-#[pyo3(signature = (path, cmds, text_block="", sw=4, inplace=true))]
-fn edit_file_argv(path: &str, cmds: Vec<String>, text_block: &str, sw: usize, inplace: bool) -> PyResult<EditResultPy> {
-    let edit = guard("editing a file", || ::exhash::edit_file_argv(path, &cmds, text_block, sw, inplace))?.map_err(file_error)?;
-    Ok(EditResultPy(edit))
+    let cmds = parse_tuples(py, commands)?;
+    Ok(EditResultPy(guard("editing a cell", || ::exhash::edit_cell(path, cell_id, &cmds, sw, inplace))?.map_err(file_error)?))
 }
 
 #[pymodule]
 mod exhash {
     #[pymodule_export]
     use super::{
-        _needs_stdin, EditResultPy, code_scan, edit_cell, edit_cell_argv, edit_file_argv, edit_files, exhash_argv, line_hash, lnhash, lnhashview, md_scan,
-        py_exhash, render, view_cell, view_cells, view_file,
+        EditResultPy, code_scan, edit_argv, edit_cell, edit_files, line_hash, lnhash, lnhashview, md_scan, py_exhash, render, view_cell, view_cells, view_file,
     };
     #[pymodule_export] const MAXLEN: usize = ::exhash::MAXLEN;
 }
@@ -236,11 +223,6 @@ fn warn_on_ex_style_dot_terminators(py: Python<'_>, commands: &[Vec<CommandField
         }
     }
     Ok(())
-}
-
-/// The lines of an a/i/c command, or of one inside a global.
-fn text_block(cmd: &Subcommand) -> Option<&[String]> {
-    match cmd { Subcommand::Append(t) | Subcommand::Insert(t) | Subcommand::Change(t) => Some(t), Subcommand::Global { cmd, .. } => text_block(cmd), _ => None }
 }
 
 /// The payload of an a/i/c command, or of one inside a global, from the fields after its address.

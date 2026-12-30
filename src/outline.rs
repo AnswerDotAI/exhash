@@ -1,6 +1,6 @@
 //! Markdown outline scan: headings, fenced-block handling, and the link table, matching the semantics established by toolslm's read_md.
 
-use mdhtml::{InlineData, MathMode, Options, SourceNode, source_nodes};
+use mdhtml::{BlockData, InlineData, InlineNode, MathMode, Options, SourceNode, source_nodes};
 use std::borrow::Cow;
 
 /// One heading: level, title, and the span of its section. Lines are 1-based; `end_line` is the last non-blank line before the next heading of the same or a higher level.
@@ -35,43 +35,40 @@ impl<'a> MdScanner<'a> {
         let mut prev_link: Option<(usize, usize, usize)> = None;
         for node in source_nodes(src, &opts) {
             match node {
-                SourceNode::Block { span, .. } if matches!(span.kind, "heading" | "panel_title") => {
-                    let Some(at) = (span.start.min(orig.len())..span.end.min(orig.len())).find(|&i| orig[i].trim_start().starts_with('#')) else { continue };
-                    if !in_fence && span.depth == 0 && span.level == Some(2) { self.preamble = false; }
-                    if let (Some(level), Some(title)) = (span.level, span.text) && !title.is_empty() {
-                        self.headings.push((level as usize, title, line_offset + at));
+                SourceNode::Block { span, .. } => {
+                    let lines = &orig[span.start.min(orig.len())..span.end.min(orig.len())];
+                    match span.data {
+                        BlockData::Heading { level, text } | BlockData::PanelTitle { level, text } => {
+                            let Some(at) = lines.iter().position(|line| line.trim_start().starts_with('#')) else { continue };
+                            if !in_fence && span.depth == 0 && level == 2 { self.preamble = false; }
+                            if !text.is_empty() { self.headings.push((level as usize, text, line_offset + span.start + at)); }
+                        }
+                        BlockData::Paragraph if !in_fence && self.preamble && span.depth == 0 => {
+                            if let Some(url) = lines.iter().find_map(|line| parse_base_url(line)) { (self.base, self.preamble) = (Some(url), false); }
+                        }
+                        BlockData::Code { fence: Some(fence), text, .. } | BlockData::Raw { fence, text, .. } if !self.rm_fenced => {
+                            if fence.start + 1 < fence.end.unwrap_or(span.end).min(orig.len()) {
+                                let inner = text.strip_suffix('\n').unwrap_or(&text);
+                                self.scan(inner, &line_starts(inner), line_offset + fence.start + 1, true);
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                SourceNode::Block { span, .. } if !in_fence && self.preamble && span.depth == 0 && span.kind == "paragraph" => {
-                    if let Some(url) = orig[span.start.min(orig.len())..span.end.min(orig.len())].iter().find_map(|l| parse_base_url(l)) {
-                        (self.base, self.preamble) = (Some(url), false);
-                    }
-                }
-                SourceNode::Block { span, .. }
-                    if !self.rm_fenced && matches!(span.kind, "code_block" | "raw_block")
-                        && let Some(fs) = span.fence_start =>
-                {
-                    let end = span.fence_end.unwrap_or(span.end).min(orig.len());
-                    if fs + 1 < end && let Some(inner) = span.text.as_deref() {
-                        let inner = inner.strip_suffix('\n').unwrap_or(inner);
-                        self.scan(inner, &line_starts(inner), line_offset + fs + 1, true);
-                    }
-                }
-                SourceNode::Inline(node) if node.kind == "link" => {
-                    let InlineData::Link { url, label_range, .. } = node.data else { continue };
-                    let sl = line_of(node.range.start);
-                    if url.is_empty() || sl != line_of(node.range.end.saturating_sub(1)) { continue; }
+                SourceNode::Inline(InlineNode { range, content: Some(label), data: InlineData::Link { url, .. }, .. }) => {
+                    let sl = line_of(range.start);
+                    if url.is_empty() || sl != line_of(range.end.saturating_sub(1)) { continue; }
                     let ls = starts[sl] - base;
                     let line = &src[ls..starts.get(sl + 1).map_or(src.len(), |&n| n - base - 1)];
-                    let (sb, eb) = (node.range.start - ls, (node.range.end - ls).min(line.len()));
+                    let (sb, eb) = (range.start - ls, (range.end - ls).min(line.len()));
                     if let Some((pi, pl, pe)) = prev_link && pl == sl && sb >= pe { self.links[pi].tail = clean_tail(&line[pe..sb]); }
                     let span = orig.get(sl).and_then(|o| o.strip_suffix(&line[sb..])).map(|p| {
                         let c = p.chars().count();
                         (c, c + line[sb..eb].chars().count())
                     });
                     prev_link = Some((self.links.len(), sl, eb));
-                    self.links.push(LinkRow { n: self.links.len() + 1, txt: src[label_range].into(), url, tail: clean_tail(&line[eb..]),
-                        line: line_offset + sl + 1, span });
+                    self.links.push(LinkRow { n: self.links.len() + 1, txt: src[label].into(), url, tail: clean_tail(&line[eb..]), line: line_offset + sl + 1,
+                        span });
                 }
                 _ => {}
             }

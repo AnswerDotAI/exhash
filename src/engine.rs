@@ -26,16 +26,29 @@ impl EditResult {
     /// The lnhash of each line in the edited content (e.g. `"42|Py|"`).
     pub fn hashes(&self) -> Vec<String> { self.lines.iter().enumerate().map(|(i, line)| format_lnhash(i + 1, line)).collect() }
 
-    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare. The diff headers name `path` unless it is empty. `trunc` caps diff rows at `MAXLEN` characters and the diff at 15 lines, for display.
+    /// Standard unified diff of changes (empty string when unchanged). Headers name `path`, or `original`/`modified` when empty.
+    pub fn format_diff(&self, original_lines: &[&str], path: &str, context: usize) -> String { self.diff_counts(original_lines, path, context).0 }
+
+    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare. `trunc` caps diff rows at `MAXLEN` characters and the diff at 15 lines, for display.
     pub fn report(&self, original_lines: &[&str], path: &str, context: usize, trunc: bool) -> String {
-        self.report_with_counts(original_lines, path, context, trunc).0
+        self.report_counts(original_lines, path, context, trunc).0
     }
 
-    /// Like `report`, also returning total `(added, removed)` line counts from the same diff pass.
-    pub fn report_with_counts(&self, original_lines: &[&str], path: &str, context: usize, trunc: bool) -> (String, usize, usize) {
-        let (diff, added, removed) = self.render_diff(original_lines, path, context, trunc.then_some(MAXLEN), trunc.then_some(MAX_DIFF_LINES));
+    pub(crate) fn report_counts(&self, original_lines: &[&str], path: &str, context: usize, trunc: bool) -> (String, usize, usize) {
+        let (diff, added, removed) = self.diff_counts(original_lines, path, context);
+        let diff = if trunc && !diff.is_empty() { cap_diff(&diff) } else { diff };
         let printed = self.format_printed();
         (if diff.is_empty() || printed.is_empty() { diff + &printed } else { format!("{diff}# printed\n{printed}") }, added, removed)
+    }
+
+    pub(crate) fn diff_counts(&self, original_lines: &[&str], path: &str, context: usize) -> (String, usize, usize) {
+        let lines: Vec<_> = self.lines.iter().map(String::as_str).collect();
+        let diff = TextDiff::from_slices(original_lines, &lines);
+        let (from, to) = if path.is_empty() { ("original", "modified") } else { (path, path) };
+        let text = diff.unified_diff().context_radius(context).header(from, to).to_string();
+        let (added, removed) =
+            diff.ops().iter().filter(|op| op.tag() != DiffTag::Equal).fold((0, 0), |(a, r), op| (a + op.new_range().len(), r + op.old_range().len()));
+        (text, added, removed)
     }
 
     /// Render the lines addressed by `p` as a bare `lnhashview`, with no tags or headers. Line numbers are space-padded to the width of the largest one. Rows are never capped.
@@ -46,74 +59,17 @@ impl EditResult {
             format!("{n:>width$}|{}|{text}\n", format_hash(line_hash_u16(text)))
         }).collect()
     }
-
-    /// Format a unified-diff-style summary of changes.
-    ///
-    /// Non-header lines are prefixed with ` ` (context), `+` (added/modified), or `-` (deleted), followed by the lnhash and content. `context` controls how many unchanged lines surround each hunk (default 1). Non-empty diffs start with `--- original` and `+++ modified` headers. A result that changed nothing gives an empty string. Lines addressed by `p` are not part of the diff. `format_printed` renders them. A line that a command moved, as `m` and `sort` do, shows as removed where it stood and added where it stands.
-    pub fn format_diff(&self, original_lines: &[&str], context: usize) -> String { self.format_diff_with_maxlen(original_lines, "", context, None) }
-
-    /// `format_diff`, with `path` in both headers unless it is empty, and each row capped at `maxlen` chars plus a closing `…`. A capped row that has a changed counterpart starts shortly before their first difference, so the edit shows. A `…` after its lnhash marks the skipped head. Any other capped row keeps its head.
-    pub fn format_diff_with_maxlen(&self, original_lines: &[&str], path: &str, context: usize, maxlen: Option<usize>) -> String {
-        self.render_diff(original_lines, path, context, maxlen, None).0
-    }
-
-    pub(crate) fn render_diff(
-        &self, original_lines: &[&str], path: &str, context: usize, maxlen: Option<usize>, max_lines: Option<usize>) -> (String, usize, usize) {
-        let lines: Vec<_> = self.lines.iter().map(String::as_str).collect();
-        let groups = TextDiff::from_slices(original_lines, &lines).grouped_ops(context);
-        if groups.is_empty() { return (String::new(), 0, 0); }
-        let (from, to) = if path.is_empty() { ("original", "modified") } else { (path, path) };
-        let mut out = format!("--- {from}\n+++ {to}\n");
-        let (mut left, mut elided, mut added, mut removed) = (max_lines.map_or(usize::MAX, |n| n.saturating_sub(2)), 0usize, 0usize, 0usize);
-        // Emit up to `keep` rows for `texts` after line `at`, pairing against equal-length `other`, and count omitted rows as elided.
-        let rows = |out: &mut String, left: &mut usize, elided: &mut usize, tag, at: usize, texts: &[&str], other: &[&str], keep: usize| {
-            if keep > 0 && *elided > 0 { out.push_str(&format!("…{} lines elided…\n", std::mem::take(elided))); }
-            for (k, text) in texts.iter().take(keep).enumerate() {
-                let prefix = format!("{tag}{}", format_lnhash(at + k + 1, text));
-                let pair = other.get(k).filter(|_| other.len() == texts.len());
-                let shared = pair.map_or(0, |other| text.chars().zip(other.chars()).take_while(|(x, y)| x == y).count());
-                out.push_str(&match maxlen { Some(m) => cap_row(&prefix, text, shared.saturating_sub(DIFF_LEAD), m), None => prefix + text });
-                out.push('\n');
-            }
-            *left -= keep;
-            *elided += texts.len() - keep;
-        };
-        for (k, group) in groups.iter().enumerate() {
-            if k > 0 {
-                if left > 1 {
-                    out.push_str("---\n");
-                    left -= 1;
-                } else { (left, elided) = (0, elided + 1); }
-            }
-            for op in group {
-                let (old, new) = (op.old_range(), op.new_range());
-                if op.tag() == DiffTag::Equal {
-                    let (texts, keep) = (&lines[new.clone()], new.len().min(left));
-                    rows(&mut out, &mut left, &mut elided, ' ', new.start, texts, &[], keep);
-                } else {
-                    let (old_s, new_s) = (&original_lines[old.clone()], &lines[new.clone()]);
-                    (removed, added) = (removed + old_s.len(), added + new_s.len());
-                    let keep_old = old_s.len().min(left.saturating_sub(new_s.len()).max(left.div_ceil(2)));
-                    let keep_new = new_s.len().min(left - keep_old);
-                    rows(&mut out, &mut left, &mut elided, '-', old.start, old_s, new_s, keep_old);
-                    rows(&mut out, &mut left, &mut elided, '+', new.start, new_s, old_s, keep_new);
-                }
-            }
-        }
-        if elided > 0 { out.push_str(&format!("…{elided} lines elided…\n")); }
-        (out, added, removed)
-    }
 }
 
-/// Shared chars kept before the first difference in a capped row that skips its head.
-const DIFF_LEAD: usize = 20;
-
-/// `prefix` then `text`, capped at `maxlen` chars plus a closing `…`. A capped row drops `skip` leading chars of `text` behind a `…`.
-fn cap_row(prefix: &str, text: &str, skip: usize, maxlen: usize) -> String {
-    let row = format!("{prefix}{text}");
-    if row.chars().count() <= maxlen { return row; }
-    let row = if skip == 0 { row } else { format!("{prefix}…{}", text.chars().skip(skip).collect::<String>()) };
-    if row.chars().count() <= maxlen { row } else { row.chars().take(maxlen).chain(['…']).collect() }
+/// Keep at most `MAX_DIFF_LINES` lines, capping each row at `MAXLEN` characters plus `…`.
+fn cap_diff(diff: &str) -> String {
+    let mut lines = diff.lines();
+    let mut out: String = lines.by_ref().take(MAX_DIFF_LINES).map(|line| match line.char_indices().nth(MAXLEN) {
+        Some((i, _)) => format!("{}…\n", &line[..i]), None => format!("{line}\n")
+    }).collect();
+    let elided = lines.count();
+    if elided > 0 { out.push_str(&format!("…{elided} lines elided…\n")); }
+    out
 }
 
 /// `call_start` is the hash that the first in-place edit replaced.
@@ -289,31 +245,30 @@ impl Engine {
             if let Some(buf) = out { self.lines.splice(range, buf); }
             return Ok(matched);
         }
-        let mut lines = self.lines[range.clone()].to_vec();
-        let joined = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        let old = &self.lines[range.clone()];
+        let joined = old.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
         let starts: Vec<_> = std::iter::once(0).chain(joined.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        let locate = |at| { let line = starts.partition_point(|&start| start <= at) - 1; (line, at - starts[line]) };
+        let locate = |pos| {
+            let i = starts.partition_point(|&start| start <= pos) - 1;
+            (range.start + i, pos - starts[i])
+        };
         let limit = if s.limit == 0 { usize::MAX } else { s.limit };
         let matches = s.re.captures_iter(joined.as_str()).take(limit).collect::<Result<Vec<_>, _>>().map_err(match_error)?;
-        // Go from the last match to the first, so that earlier positions still hold. `done` holds the lines after the current match, last first.
-        let mut done = Vec::new();
+        // Work backwards so each match still addresses the original lines and columns.
         for caps in matches.iter().rev() {
             let m = caps.get(0).unwrap();
             let ((first, start), (last, end)) = (locate(m.start()), locate(m.end()));
-            done.extend(lines.drain(last + 1..).rev());
-            let mut text = lines[first].text[..start].to_owned();
+            let mut text = self.lines[first].text[..start].to_owned();
             caps.expand(&s.replacement, &mut text);
-            text += &lines[last].text[end..];
-            let mut old = lines.split_off(first);
-            let texts: Vec<_> = text.split('\n').collect();
-            if texts.len() != old.len() { self.stable = self.stable.min(range.start + first); }
-            for (line, text) in old.iter_mut().zip(&texts) { line.set((*text).into()); }
-            old.truncate(texts.len());
-            lines.extend(old);
-            lines.extend(texts.iter().skip(last + 1 - first).map(|text| Line::new(text)));
+            text.push_str(&self.lines[last].text[end..]);
+            let parts: Vec<_> = text.split('\n').collect();
+            for (line, part) in self.lines[first..=last].iter_mut().zip(&parts) { line.set((*part).into()); }
+            let old_len = last + 1 - first;
+            if old_len != parts.len() {
+                self.stable = self.stable.min(first);
+                self.lines.splice(first + old_len.min(parts.len())..last + 1, parts.iter().skip(old_len).map(|p| Line::new(p)));
+            }
         }
-        lines.extend(done.into_iter().rev());
-        self.lines.splice(range, lines);
         Ok(!matches.is_empty())
     }
 

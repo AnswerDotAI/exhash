@@ -24,14 +24,16 @@ def test_lnhashview_cells(tmp_path):
         ('aaaa1111', ['def f():\n', '    return 1']),
         ('bbbb2222', 'x=1', {'nbdev': {'export': 'true'}}),
         ('cccc3333', 'y=2', {'nbdev': {'export': 'utils', 'eval': 'false'}}),
+        ('dddd4444', 'z=3', {'nbdev': {'export': True, 'eval': False}}),
     ])
-    lines = lnhashview_cells(p, 'aaaa', 'bbbb', 'cccc')
+    lines = lnhashview_cells(p, 'aaaa', 'bbbb', 'cccc', 'dddd')
     assert lines[0] == '# cell aaaa1111'
     assert lines[1].startswith(lnhash(1, 'def f():'))
     assert lines[3] == '# cell bbbb2222 [export]'
     assert lines[4].startswith(lnhash(1, 'x=1'))
     assert lines[5] == '# cell cccc3333 [eval=false export=utils]'
     assert lines[6].startswith(lnhash(1, 'y=2'))
+    assert lines[7] == '# cell dddd4444 [eval=false export]'
     assert str(lines) == chr(10).join(lines)
 
 
@@ -124,5 +126,7 @@ def test_file_cell_exhash_targets(tmp_path):
     # a range must stay within one target; missing cells raise; stale hashes raise
     assert "print(k)" in file_exhash((f"{nb1}:aaaa:1,{nb1}:aaaa1111:2", "p"))
     with pytest.raises(ValueError, match='one file or cell'): file_exhash(str(f), (f'{nb1}:aaaa1111:1|AA|,{nb1}:bbbb2222:1|AA|', 'd'))
+    assert "print(k)" in file_exhash((f"{nb1}:aaaa1111:1,{nb1}:aaaa:2", "p"))
+    with pytest.raises(ValueError, match='one file or cell'): file_exhash(str(f), (f'{nb1}:1|AA|,{nb1}:aaaa1111:1|AA|', 'd'))
     with pytest.raises(KeyError): file_exhash(str(f), (f'{nb1}:zzzz:1|AA|', 'd'))
     with pytest.raises(ValueError, match='stale'): file_exhash(str(f), (f'{nb1}:aaaa1111:1|7v|', 'd'))

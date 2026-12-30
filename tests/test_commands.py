@@ -53,7 +53,7 @@ def test_printed_lines_follow_the_diff_in_full():
     assert res["printed"] == [13]
     assert long not in res.format_diff()
     diff, printed = repr(res).split("# printed\n")
-    assert "+2|qE|LINE TWO" in diff.splitlines()
+    assert "+LINE TWO" in diff.splitlines()
     assert printed == f"{lnhash(13, long)}{long}\n"
 
 def test_edited_and_printed_line_shows_in_both_parts():
@@ -61,7 +61,7 @@ def test_edited_and_printed_line_shows_in_both_parts():
     res = exhash(text, [(lnhash(2, "b"), "p"), (lnhash(2, "b"), "s", "b", "B")])
     assert res["printed"] == [2]
     diff, printed = str(res).split("# printed\n")
-    assert "+" + lnhash(2, "B") + "B" in diff.splitlines()
+    assert "+B" in diff.splitlines()
     assert printed == lnhash(2, "B") + "B\n"
 
 def test_global_print_emits_a_row_per_match():
@@ -104,6 +104,8 @@ def test_call_start_hashes_for_stacked_single_line_commands():
     with pytest.raises(ValueError, match="changed since your view"): exhash(text, [(addr, "d"), (addr, "s", "abc", "ABC")])
     with pytest.raises(ValueError, match="already edited by an earlier command"): exhash(text, [(addr, "s", "abc", "ABC"), ("1|I0|", "d")])
     end = lnhash(2, "next")
+    res = exhash(text, [("2", "p"), ("%", "s", "abc def\nnext", "ABC DEF\nNEXT"), (end, "s", "T", "t")])
+    assert res.lines == ["ABC DEF", "NEXt"] and res.printed == [2]
     with pytest.raises(ValueError, match="stale lnhash"): exhash(text, [(f"{addr},{end}", "s", "a", "A"), (f"{addr},{end}", "s", "b", "B")])
     edited = exhash(text, [(addr, "s", "abc", "ABC")])
     with pytest.raises(ValueError, match="changed since your view"): exhash("\n".join(edited["lines"]), [(addr, "d")])
@@ -130,6 +132,8 @@ def test_copy_inserts_new_lines():
 def test_substitution_across_lines_leaves_other_lines_alone():
     res = exhash("a\nb\nc\nd\ne\n", [("%", "s", "b\nc", "X")])
     assert res["lines"] == ["a", "X", "d", "e"]
+    res = exhash("a\nb\nkeep\na\nb\n", [("3", "p"), ("%", "s", "a\nb", "X", "g")])
+    assert res.lines == ["X", "keep", "X"] and res.printed == [2]
     assert exhash("", [("%", "s", "x*", "A\nB")])["lines"] == []
     # Newline-inserting replacements stay per-line (per-line limit and ^/$ anchors); \n patterns cross lines, \\n and [^\n] stay per-line.
     assert exhash("foo foo\nfoo\n", [("%", "s", "^foo", "a\nb")])["lines"] == ["a", "b foo", "a", "b"]
@@ -140,6 +144,10 @@ def test_substitution_across_lines_leaves_other_lines_alone():
     assert exhash("a\nb\n", [("%", "s", r"a\x0ab", "X")])["lines"] == ["X"]
     assert exhash("foo\nfoo\n", [("%", "s", "(?x)\n^foo", "X")])["lines"] == ["X", "X"]
     assert exhash("foo\nfoo\n", [("%", "s", "(?#c\n)^foo", "X")])["lines"] == ["X", "X"]
+    assert exhash("foo\nbar\nbaz\n", [("%", "s", r"^foo\nbar$", "X")])["lines"] == ["X", "baz"]
+    assert exhash("foo\nbar\nbaz\n", [("%", "s", r"^bar\nbaz$", "X")])["lines"] == ["foo", "X"]
+    with pytest.raises(ValueError, match="no match"): exhash("foo\nbar\nbaz\n", [("%", "s", r"\Afoo\nbar\z", "X")])
+    assert not exhash("a\nb\nc\n", [("%", "s", "a\nb", "a\nb")]).changed
 
 def test_move_destination_in_range_errors():
     text = "a\nb\nc\n"
@@ -209,7 +217,7 @@ def test_tuple_range_address_is_accepted():
     a1, a2 = lnhash(1, "foo"), lnhash(2, "bar")
     res = exhash(text, [(f"{a1},{a2}", "s", "foo\nbar", "replaced")])
     assert res["lines"] == ["replaced", "baz"]
-    assert f"-{a2}bar" in res.format_diff()
+    assert "-bar" in res.format_diff()
 
 def test_join_collapses_indented_next_line():
     res = exhash("hello\n    world\n", [(lnhash(1, "hello"), "j")])
