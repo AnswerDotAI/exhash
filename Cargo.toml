@@ -28,7 +28,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 regex = "1.7.1"
 fancy-regex = "0.19.2"
 similar = "3"
-mdhtml = { package = "mdhtml-crate", version = ">=0.2.5, <1", default-features = false }
+mdhtml = { package = "mdhtml-crate", version = "0.3", default-features = false }
 nbmini = ">=0.1.0, <1"
 tree-sitter = "0.26.12"
 tree-sitter-python = "0.25.0"

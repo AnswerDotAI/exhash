@@ -1,5 +1,5 @@
 use fancy_regex::{Expr, Regex, RegexBuilder};
-use std::{io::BufRead, sync::LazyLock};
+use std::sync::LazyLock;
 
 use crate::EditError;
 use crate::lnhash::{LnHash, parse_lnhash_prefix};
@@ -141,29 +141,19 @@ pub(crate) fn transfer(op: &str, dest: Address) -> Result<Subcommand, EditError>
     }
 }
 
-/// Parse commands from CLI argv, reading one multiline text block from `stdin` through EOF.
+/// Parse commands from CLI argv, calling `read_stdin` at most once for a multiline `a`/`i`/`c` text block.
 ///
 /// Each element of `args` is a single command line (e.g. `42|Py|s/foo/bar/g`).
-pub fn parse_commands_from_args(args: &[String], stdin: &mut impl BufRead) -> Result<Vec<Command>, EditError> {
-    let mut read_stdin = false;
+pub fn parse_commands_from_args(args: &[String], read_stdin: impl FnOnce() -> Result<String, EditError>) -> Result<Vec<Command>, EditError> {
+    let mut read_stdin = Some(read_stdin);
     args.iter().map(|line| {
-        parse_command(line, &mut || {
-            if std::mem::replace(&mut read_stdin, true) { return Err(EditError::new("only one command can read a text block from stdin")); }
-            (&mut *stdin).lines().collect::<Result<_, _>>().map_err(|e| EditError::new(format!("failed to read stdin: {e}")))
-        })
+        let (addr1, addr2, rest) = parse_addresses(line)?;
+        build_command(addr1, addr2, parse_subcommand(rest, &mut read_stdin)?)
     }).collect()
 }
 
 /// Split an `a`/`i`/`c` payload into lines at each newline.
 fn split_text_payload(text: &str) -> Vec<String> { text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect() }
-
-/// Supplies the text of an `a`, `i` or `c` command that has none inline.
-type ReadText<'a> = &'a mut dyn FnMut() -> Result<Vec<String>, EditError>;
-
-fn parse_command(line: &str, read_text: ReadText) -> Result<Command, EditError> {
-    let (addr1, addr2, rest) = parse_addresses(line)?;
-    build_command(addr1, addr2, parse_subcommand(rest, read_text)?)
-}
 
 /// Parse `addr[,addr]` from the start of `input`, returning the remainder.
 fn parse_addresses(input: &str) -> Result<(Address, Option<Address>, &str), EditError> {
@@ -205,15 +195,18 @@ pub(crate) fn parse_address(input: &str) -> Result<(Address, &str), EditError> {
 }
 
 /// Parse the compact form of an operation, such as `s/foo/bar/g`.
-fn parse_subcommand(input: &str, read_text: ReadText) -> Result<Subcommand, EditError> {
+fn parse_subcommand<F: FnOnce() -> Result<String, EditError>>(input: &str, read_stdin: &mut Option<F>) -> Result<Subcommand, EditError> {
     let input = input.trim_start();
     let first = input.chars().next().ok_or_else(|| EditError::new("missing command"))?;
     let op = ["sort", "g!"].into_iter().find(|op| input.starts_with(op)).unwrap_or(&input[..first.len_utf8()]);
     let rest = &input[op.len()..];
     let options = |rest: &str| Some(rest.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
     match op {
-        "g" | "g!" | "v" => { let (pattern, _, rest) = parse_delimited(rest, op)?; global(op, &pattern, parse_subcommand(rest, read_text)?) }
-        "a" | "i" | "c" => Ok(text_command(op, if rest.is_empty() { read_text()? } else { split_text_payload(rest) })),
+        "g" | "g!" | "v" => { let (pattern, _, rest) = parse_delimited(rest, op)?; global(op, &pattern, parse_subcommand(rest, read_stdin)?) }
+        "a" | "i" | "c" => Ok(text_command(op, if rest.is_empty() {
+            let read = read_stdin.take().ok_or_else(|| EditError::new("only one command can read a text block from stdin"))?;
+            read()?.lines().map(str::to_owned).collect()
+        } else { split_text_payload(rest) })),
         "s" | "y" => {
             let (first, delim, rest) = parse_delimited(rest, op)?;
             let (second, rest) = scan_to_delim(rest, delim);
@@ -244,7 +237,7 @@ fn matches_newline(pat: &str) -> bool {
 }
 
 fn build_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, EditError> {
-    RegexBuilder::new(pattern).case_insensitive(case_insensitive).build().map_err(|e| EditError::new(format!("invalid regex: {e}")))
+    RegexBuilder::new(pattern).case_insensitive(case_insensitive).multi_line(true).build().map_err(|e| EditError::new(format!("invalid regex: {e}")))
 }
 
 /// Strict template check: every `$` group reference in `repl` must resolve against `re`'s groups. The expand grammar substitutes unknown references with the EMPTY string -- in an editor that is silent corruption, so unknown references fail loudly here instead. `$$` (the literal-`$` escape), an unclosed `${` and a `$` before a non-name character involve no group and pass.

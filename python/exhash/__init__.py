@@ -121,7 +121,7 @@ def exhash(
     - `hashes`: lnhash for each output line
     - `printed`: 1-based line numbers explicitly addressed by `p`
 
-    Call `res.format_diff(context=1)` for a unified-diff summary where each changed block shows all removed lines before all added lines. `maxlen=n` caps each diff row at `n` characters plus `…`; paired equal-length `-`/`+` runs start 20 characters before their first difference with `…` after the address. Lines addressed by `p` are excluded from the diff and returned untruncated by `res.format_printed()`. `str(res)` and `repr(res)` show the diff followed by `# printed` and any printed lines (or printed lines alone when unchanged). With `inplace=True`, `file_exhash` and `cell_exhash` return that rendered output as a string with the diff capped at `MAXLEN` characters per row and 15 diff lines.
+    Call `res.format_diff(context=1)` for a standard unified diff of changes. Lines addressed by `p` are excluded from the diff and returned untruncated by `res.format_printed()`. `str(res)` and `repr(res)` show the diff followed by `# printed` and any printed lines (or printed lines alone when unchanged). With `inplace=True`, `file_exhash` and `cell_exhash` return that rendered output as a string with the diff capped at `MAXLEN` characters per row and 15 diff lines.
     """
     return _exhash(text, *_tuples(cmds), sw=sw)
 

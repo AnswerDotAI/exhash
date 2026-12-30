@@ -107,7 +107,7 @@ fn read_notebook(path: &str) -> Result<Value> {
 }
 fn output_text(lines: &[String], trailing_newline: bool) -> String {
     let mut text = lines.join("\n");
-    if trailing_newline && !lines.is_empty() { text.push('\n'); }
+    if lines.last().is_some_and(|last| trailing_newline || last.is_empty()) { text.push('\n'); }
     text
 }
 
@@ -138,7 +138,11 @@ pub fn view_cell(path: &str, id: &str, start: Option<usize>, end: Option<usize>)
 fn cell_header(cell: &Value, fallback_id: &str) -> String {
     let id = cell["id"].as_str().unwrap_or(fallback_id);
     let parts: Vec<_> = cell.get("metadata").and_then(|m| m.get("nbdev")).and_then(Value::as_object).into_iter().flat_map(|d| d.iter())
-        .filter_map(|(k, v)| v.as_str().map(|s| if s.is_empty() || s == "true" { k.clone() } else { format!("{k}={s}") })).collect();
+        .filter_map(|(k, v)| match v {
+            Value::Bool(true) => Some(k.clone()), Value::Bool(false) => Some(format!("{k}=false")),
+            Value::String(s) => Some(if s.is_empty() || s == "true" { k.clone() } else { format!("{k}={s}") }), Value::Number(n) => Some(format!("{k}={n}")),
+            _ => None
+        }).collect();
     if parts.is_empty() { format!("# cell {id}") } else { format!("# cell {id} [{}]", parts.join(" ")) }
 }
 pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<usize>) -> Result<Vec<String>> {
@@ -159,13 +163,19 @@ pub fn view_cells(path: &str, ids: &[String], start: Option<usize>, end: Option<
 pub struct FileEdit { pub path: String, pub cell: Option<String>, pub original_text: String, pub result: EditResult }
 impl FileEdit {
     pub fn changed(&self) -> bool { text_changed(&self.original_text, &self.result.lines) }
-    pub fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
-    pub fn format_diff(&self, context: usize) -> String { self.format_diff_with_maxlen(context, None) }
-    pub fn format_diff_with_maxlen(&self, context: usize, maxlen: Option<usize>) -> String {
-        self.result.format_diff_with_maxlen(&self.original_lines(), &self.path, context, maxlen)
+    /// Edited text with LF line endings; keeps the original final newline, or adds one for a newly written file.
+    pub fn text(&self) -> String {
+        if self.original_text.is_empty() && !self.path.is_empty() && self.cell.is_none() { return output_text(&self.result.lines, true); }
+        edited_text(&self.original_text, &self.result.lines)
     }
+    pub fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
+    pub fn format_diff(&self, context: usize) -> String { self.result.format_diff(&self.original_lines(), &self.path, context) }
     /// `EditResult::report` with this target's path in the diff headers.
     pub fn report(&self, context: usize, trunc: bool) -> String { self.result.report(&self.original_lines(), &self.path, context, trunc) }
+    /// Like `report`, also returning `(added, removed)` line counts from the same diff pass.
+    pub fn report_with_counts(&self, context: usize, trunc: bool) -> (String, usize, usize) {
+        self.result.report_counts(&self.original_lines(), &self.path, context, trunc)
+    }
 }
 
 /// Each changed or printing target's `report`, in order. When several show, one that only prints starts with `# cell <id>` or `# file <path>`.
@@ -229,11 +239,11 @@ impl Files {
         for (target, index, result) in changed {
             if let Some(index) = index {
                 let cell = &mut self.notebooks.get_mut(&target.file).unwrap()["cells"][index];
-                set_source(cell, edited_text(&result.original_text, &result.result.lines));
+                set_source(cell, result.text());
                 changed_notebooks.insert(&target.file);
             } else {
                 fs::create_dir_all(parent(&target.path))?;
-                fs::write(&target.path, output_text(&result.result.lines, true))?;
+                fs::write(&target.path, result.text())?;
             }
         }
         for path in changed_notebooks { fs::write(path, nb_to_bytes(&self.notebooks[path]))?; }
@@ -259,7 +269,12 @@ pub fn edit_files(path: &str, commands: &[Vec<CommandField>], sw: usize, inplace
         let source = files.load(target, addr1.is_start())?;
         let (addr2, tail) = if let Some(tail) = tail.strip_prefix(',') {
             let (target, addr2, tail) = address(tail, Some(&files.buffers[source].target))?;
-            if files.load(target, false)? != source { return Err(invalid("a range must stay within one file or cell")); }
+            let cur = &files.buffers[source];
+            let same = target.file == cur.target.file && match (&target.cell, cur.cell_index) {
+                (None, None) => true,
+                (Some(id), Some(i)) => cur.target.cell.as_deref() == Some(id) || cell_index(&files.notebooks[&target.file], id, &target.path)? == i, _ => false
+            };
+            if !same { return Err(invalid("a range must stay within one file or cell")); }
             (Some(addr2), tail)
         } else { (None, tail) };
         at_end(tail)?;
@@ -292,7 +307,7 @@ fn journal<'a>(edits: impl IntoIterator<Item = (&'a Target, &'a FileEdit)>) -> i
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let mut records = Vec::new();
     for (target, e) in edits {
-        let (diff, added, removed) = e.result.render_diff(&e.original_lines(), &e.path, 0, None, None);
+        let (diff, added, removed) = e.result.diff_counts(&e.original_lines(), &e.path, 0);
         let path = path::absolute(&target.path).map_or_else(|_| target.path.clone(), |p| p.to_string_lossy().into_owned());
         let record = serde_json::json!({"time": time, "author": author, "path": path, "cell": e.cell, "added": added, "removed": removed, "diff": diff});
         writeln!(records, "{record}")?;
@@ -302,10 +317,10 @@ fn journal<'a>(edits: impl IntoIterator<Item = (&'a Target, &'a FileEdit)>) -> i
     fs::OpenOptions::new().create(true).append(true).open(Path::new(&dir).join(format!("{name}.jsonl")))?.write_all(&records)
 }
 
-/// Compact single-file CLI commands, with binary rejection.
-pub fn edit_file_argv(path: &str, args: &[String], text_block: &str, sw: usize, inplace: bool) -> Result<FileEdit> {
+/// Edit a single file using already parsed, local commands, with binary rejection.
+pub fn edit_file(path: &str, commands: &[Command], sw: usize, inplace: bool) -> Result<FileEdit> {
     let mut files = Files::new(sw);
-    files.load(Target::new(normalize_path(path)?, None), true)?;
+    files.load(Target::new(normalize_path(path)?, None), commands.first().is_some_and(|c| c.addr1.is_start()))?;
     if files.buffers[0].text.contains('\0') { return Err(invalid("binary file rejected (NUL byte found)")); }
-    files.edit(&crate::parse_commands_from_args(args, &mut io::Cursor::new(text_block.as_bytes()))?, inplace)
+    files.edit(commands, inplace)
 }

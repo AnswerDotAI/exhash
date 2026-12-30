@@ -5,27 +5,23 @@ from fastcore.script import call_parse
 from fastcore.meta import delegates
 from .outline import open_doc, _parse_md
 
-from .exhash import _needs_stdin, exhash_argv as _exhash_argv, lnhashview as _lnhashview, edit_file_argv as _edit_file_argv, edit_cell_argv as _edit_cell_argv
+from .exhash import edit_argv as _edit_argv, lnhashview as _lnhashview
 
 def _die(msg, code=1):
     print(msg, file=sys.stderr)
     sys.exit(code)
 
-def _edit(edit, commands, *target,
+def _edit(commands, *target,
     dry_run:bool=False, # Show changes without writing
     sw:int=4,           # Shift width for < and >
     stdin:bool=False,   # Read document from stdin (file must be '-') and print all lines with hashes
 ):
     try:
-        need = _needs_stdin(commands)
         if stdin:
             if target[0]!='-': _die("with --stdin, file must be '-'", 2)
-            if need: _die('commands requiring text blocks (a/i/c) are not supported with --stdin', 2)
-            res = _exhash_argv(sys.stdin.read(), commands, sw=sw)
+            res = _edit_argv(commands, sw=sw)
             for h,line in zip(res.hashes, res.lines): print(f"{h}{line}")
-        else:
-            res = edit(*target, commands, sys.stdin.read() if need else "", sw, not dry_run)
-            sys.stdout.write(str(res))
+        else: sys.stdout.write(str(_edit_argv(commands, *target, sw=sw, inplace=not dry_run)))
     except (ValueError, KeyError, OSError, OverflowError) as e: _die(str(e), 2)
 
 @call_parse
@@ -46,7 +42,7 @@ COMMANDS
   from stdin through EOF)   j join   m/t move/copy to dest   >/< indent/dedent
   sort   p print   g/pat/cmd, g!/pat/cmd, v/pat/cmd global
 """
-    _edit(_edit_file_argv, commands, file, **kwargs)
+    _edit(commands, file, **kwargs)
 
 @call_parse
 @delegates(_edit, but='stdin')
@@ -58,7 +54,7 @@ operation in one argument, for example '3|7v|s/old/new/' or '3|7v|d'.
 Multiline a/i/c text blocks use a command such as '3|7v|c'. The one command
 that reads a text block consumes stdin through EOF. Every input line is literal.
 """
-    _edit(_edit_cell_argv, commands, file, cell_id, **kwargs)
+    _edit(commands, file, cell_id, **kwargs)
 
 @call_parse(pos=['start','end'])
 def lnhashview_main(file:Path, start:int=None, end:int=None):

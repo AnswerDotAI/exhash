@@ -7,9 +7,6 @@ from exhash import lnhash
 def run(args, input=""): return subprocess.run(["exhash", *args], input=input, text=True, capture_output=True)
 def runlv(args): return subprocess.run(["lnhashview", *args], input="", text=True, capture_output=True)
 
-def ctx(n, l): return f' {lnhash(n, l)}{l}'
-def add(n, l): return f'+{lnhash(n, l)}{l}'
-def dele(n, l): return f'-{lnhash(n, l)}{l}'
 def diff(path, body): return f"--- {path}\n+++ {path}\n{body}"
 
 
@@ -33,7 +30,7 @@ def test_inplace_substitute(tmp_path):
     f.write_text("foo\nbar\n")
     out = run([str(f), f"{lnhash(1, 'foo')}s/foo/baz/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
+    assert out.stdout == diff(f, "@@ -1,2 +1,2 @@\n-foo\n+baz\n bar\n")
     assert f.read_text() == "baz\nbar\n"
     link = tmp_path / "link.txt"
     link.symlink_to(f)
@@ -45,7 +42,7 @@ def test_inplace_transliterate(tmp_path):
     f.write_text("abc\ncab\n")
     out = run([str(f), f"{lnhash(1, 'abc')}y/abc/ABC/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{dele(1, 'abc')}\n{add(1, 'ABC')}\n{ctx(2, 'cab')}\n")
+    assert out.stdout == diff(f, "@@ -1,2 +1,2 @@\n-abc\n+ABC\n cab\n")
     assert f.read_text() == "ABC\ncab\n"
 
 def test_delimited_fields(tmp_path):
@@ -63,7 +60,7 @@ def test_dry_run_does_not_write(tmp_path):
     f.write_text("foo\nbar\n")
     out = run(["--dry-run", str(f), f"{lnhash(1, 'foo')}s/foo/baz/"])
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{dele(1, 'foo')}\n{add(1, 'baz')}\n{ctx(2, 'bar')}\n")
+    assert out.stdout == diff(f, "@@ -1,2 +1,2 @@\n-foo\n+baz\n bar\n")
     assert f.read_text() == "foo\nbar\n"
 
 def test_custom_sw_option(tmp_path):
@@ -71,7 +68,7 @@ def test_custom_sw_option(tmp_path):
     f.write_text("a\n")
     out = run(["--sw", "2", str(f), f"{lnhash(1, 'a')}>1"])
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{dele(1, 'a')}\n{add(1, '  a')}\n")
+    assert out.stdout == diff(f, "@@ -1 +1 @@\n-a\n+  a\n")
     assert f.read_text() == "  a\n"
 
 def test_rejects_stale_lnhash(tmp_path):
@@ -96,9 +93,9 @@ def test_percent_join_whole_file(tmp_path):
     f.write_text("a\nb\nc\n")
     out = run([str(f), "%j"])
     assert out.returncode == 0
-    assert add(1, "a b c") in out.stdout
-    assert dele(2, "b") in out.stdout
-    assert dele(3, "c") in out.stdout
+    assert "+a b c" in out.stdout
+    assert "-b" in out.stdout
+    assert "-c" in out.stdout
     assert f.read_text() == "a b c\n"
 
 def test_dollar_deletes_last_line(tmp_path):
@@ -106,7 +103,7 @@ def test_dollar_deletes_last_line(tmp_path):
     f.write_text("a\nb\nc\n")
     out = run([str(f), "$d"])
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{ctx(2, 'b')}\n{dele(3, 'c')}\n")
+    assert out.stdout == diff(f, "@@ -2,2 +2 @@\n b\n-c\n")
     assert f.read_text() == "a\nb\n"
 
 def test_move_to_last_line_destination(tmp_path):
@@ -114,7 +111,7 @@ def test_move_to_last_line_destination(tmp_path):
     f.write_text("a\nb\nc\n")
     out = run([str(f), f"{lnhash(1, 'a')}m$"])
     assert out.returncode == 0
-    assert add(3, "a") in out.stdout
+    assert "+a" in out.stdout
     assert f.read_text() == "b\nc\na\n"
 
 def test_print_takes_bare_line_numbers(tmp_path):
@@ -131,24 +128,29 @@ def test_multiline_append_from_stdin(tmp_path):
     f.write_text("a\n")
     out = run([str(f), f"{lnhash(1, 'a')}a"], input="x\ny\n")
     assert out.returncode == 0
-    assert add(2, "x") in out.stdout
-    assert add(3, "y") in out.stdout
+    assert "+x" in out.stdout
+    assert "+y" in out.stdout
     assert f.read_text() == "a\nx\ny\n"
+    out = run([str(f), f"{lnhash(1, 'a')}a", "$a"], input="z\n")
+    assert out.returncode == 2 and "only one command" in out.stderr and f.read_text() == "a\nx\ny\n"
 
 def test_inline_change_from_arg(tmp_path):
     f = tmp_path / "f.txt"
     f.write_text("old\n")
     out = run([str(f), f"{lnhash(1, 'old')}c    new"])
     assert out.returncode == 0
-    assert dele(1, "old") in out.stdout
-    assert add(1, "    new") in out.stdout
+    assert "-old" in out.stdout
+    assert "+    new" in out.stdout
     assert f.read_text() == "    new\n"
 
 def test_creates_missing_file_with_zero_append(tmp_path):
     f = tmp_path / "new.txt"
+    for cmds in ([], ["1|AA|d"], ["%s/a/b/"]):
+        out = run([str(f), *cmds])
+        assert out.returncode == 2 and "file not found" in out.stderr and not f.exists()
     out = run([str(f), "0|AA|a"], input="first line\n")
     assert out.returncode == 0
-    assert out.stdout == diff(f, f"{add(1, 'first line')}\n")
+    assert out.stdout == diff(f, "@@ -0,0 +1 @@\n+first line\n")
     assert f.read_text() == "first line\n"
 
 def test_multiline_stdin_is_literal(tmp_path):
@@ -168,7 +170,8 @@ def test_stdin_mode_edits_and_prints_full_file():
     out = run(["--stdin", "-", f"{lnhash(1, 'foo')}s/foo/baz/"], input="foo\nbar\n")
     assert out.returncode == 0
     assert out.stdout == f'{lnhash(1, "baz")}baz\n{lnhash(2, "bar")}bar\n'
-    assert run(['--stdin', '-', '%c'], input='foo\n').returncode == 2
+    out = run(['--stdin', '-', '%c'], input='foo\n')
+    assert out.returncode == 2 and '--stdin' in out.stderr
 
 def test_open_stdin_as_markdown():
     out = subprocess.run(['exhash-open','-','--nums'], input='https://\n# Local\n', text=True, capture_output=True)

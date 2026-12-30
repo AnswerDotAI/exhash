@@ -42,7 +42,7 @@ fn notebook_preserves_metadata_and_source() {
     let path = dir.path().join("nb.ipynb").to_string_lossy().into_owned();
     let input = r#"{"cells":[{"id":"aaaa","source":["x=1\n","y=2"],"outputs":[{"value":99999999999999999999999999999999999999}]}],"metadata":{"unicode":"世界","ratio":1.00}}"#;
     fs::write(&path, input).unwrap();
-    let commands = parse_commands_from_args(&["%s/1/9/".into()], &mut std::io::empty()).unwrap();
+    let commands = parse_commands_from_args(&["%s/1/9/".into()], || Ok(String::new())).unwrap();
     edit_cell(&path, "aa", &commands, 4, true).unwrap();
     let before: Value = serde_json::from_str(input).unwrap();
     let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

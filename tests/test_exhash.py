@@ -201,10 +201,9 @@ def test_exhash_format_diff():
     addr = lnhash(1, "foo")
     res = exhash(text, [(addr, "s", "foo", "baz")])
     diff = res.format_diff()
-    assert diff.startswith("--- original\n+++ modified\n")
+    assert diff.startswith("--- original\n+++ modified\n@@ -1,2 +1,2 @@\n")
     assert repr(diff) == str(diff)
-    assert f"-{lnhash(1, 'foo')}foo" in diff
-    assert f"+{lnhash(1, 'baz')}baz" in diff
+    assert "-foo\n+baz\n bar\n" in diff
 
 def test_exhash_format_diff_no_changes():
     res = exhash("foo\n", [])
@@ -212,25 +211,24 @@ def test_exhash_format_diff_no_changes():
 
 
 def test_diff_groups_contiguous_changes():
+    def body(d): return [r for r in d.splitlines()[2:] if not r.startswith("@@")]
     text = "a\nb\nkeep\nc\nd\n"
     res = exhash(text, [("%", "g", "^[a-d]$", (">",))])
-    rows = res.format_diff().splitlines()[2:]
+    rows = body(res.format_diff())
     assert [r[0] for r in rows] == list("--++ --++")
-    assert [r.split("|", 2)[2] for r in rows] == ["a", "b", "    a", "    b", "keep", "c", "d", "    c", "    d"]
+    assert [r[1:] for r in rows] == ["a", "b", "    a", "    b", "keep", "c", "d", "    c", "    d"]
     res = exhash("a\nb\n", [("%", "c", "x\ny\nz")])
-    assert [r[0] for r in res.format_diff().splitlines()[2:]] == list("--+++")
+    assert [r[0] for r in body(res.format_diff())] == list("--+++")
     # A moved line shows as removed where it stood and added where it stands, from `m` and from `sort` alike.
     res = exhash("a\nb\nc\nd\ne\nf\n", [(f"{lnhash(4, 'd')},{lnhash(5, 'e')}", "m", lnhash(1, "a"))])
-    rows = res.format_diff().splitlines()[2:]
-    assert [r[0] + r.split("|", 2)[2] for r in rows] == [" a", "+d", "+e", " b", " c", "-d", "-e", " f"]
-    rows = exhash("c\na\nb\n", [("%", "sort")]).format_diff().splitlines()[2:]
-    assert [r[0] + r.split("|", 2)[2] for r in rows] == ["-c", " a", " b", "+c"]
+    assert body(res.format_diff()) == [" a", "+d", "+e", " b", " c", "-d", "-e", " f"]
+    assert body(exhash("c\na\nb\n", [("%", "sort")]).format_diff()) == ["-c", " a", " b", "+c"]
     # `% c` changing 1 of 20 lines diffs only that line, so truncated reports still show the edit.
     orig = "\n".join(f"line {i}" for i in range(1, 21)) + "\n"
     new = "\n".join("LINE 16" if i == 16 else f"line {i}" for i in range(1, 21))
     res = exhash(orig, [("%", "c", new)])
-    assert [r[0] + r.split("|", 2)[2] for r in res.format_diff(context=0).splitlines()[2:]] == ["-line 16", "+LINE 16"]
-    assert "+16|" in res.report(trunc=True) and "elided" not in res.report(trunc=True)
+    assert body(res.format_diff(context=0)) == ["-line 16", "+LINE 16"]
+    assert "+LINE 16" in res.report(trunc=True) and "elided" not in res.report(trunc=True)
 
 
 def test_exhash_view():
@@ -261,6 +259,7 @@ def test_exhash_payload_splits_at_each_newline():
     assert exhash(text, [(addr, "a", "")])["lines"] == ["a", "", "b"]
     assert exhash(text, [(addr, "a", "x\n")])["lines"] == ["a", "x", "", "b"]
     assert exhash(text, [(addr, "c", "")])["lines"] == ["", "b"]
+    assert exhash("a", [("$", "a", "")]).text == "a\n\n"
     with pytest.raises(ValueError): exhash(text, [(addr, "a")])
 
 def test_exhash_multiline_non_text_cmd_raises():
@@ -345,14 +344,20 @@ def test_file_exhash_writes_by_default(tmp_path):
     diff = file_exhash(str(f), (addr, "s", "foo", "baz"))
     assert isinstance(diff, str)
     assert repr(diff) == str(diff)
-    assert "+{}baz".format(lnhash(1, "baz")) in diff
+    assert "+baz" in diff
     assert f.read_text() == "baz\nbar\n"
+    g = tmp_path / "no_nl.txt"
+    g.write_text("foo")
+    cmd = (lnhash(1, "foo"), "s", "foo", "bar")
+    assert file_exhash(str(g), cmd, inplace=False)[str(g)].text == "bar"
+    assert file_exhash(str(g), cmd) and g.read_text() == "bar"
 
 def test_file_exhash_inplace_creates_missing_file_from_empty_input(tmp_path):
     f = tmp_path / "new.txt"
+    assert file_exhash(str(f), ("0|AA|", "a", "hello"), inplace=False)[str(f)].text == "hello\n"
     diff = file_exhash(str(f), ("0|AA|", "a", "hello"), inplace=True)
     assert f.read_text() == "hello\n"
-    assert f"+{lnhash(1, 'hello')}hello" in diff
+    assert "+hello" in diff
 
 def test_file_exhash_returns_file_set_result(tmp_path):
     f = tmp_path / "test.txt"
@@ -367,7 +372,7 @@ def test_file_exhash_returns_file_set_result(tmp_path):
     assert repr(diff) == str(diff)
     assert f"--- {f}" in diff
     assert f"+++ {f}" in diff
-    assert f"+{lnhash(1, 'baz')}baz" in diff
+    assert "+baz" in diff
     assert str(diff) in repr(res) and str(diff) in repr(res[str(f)])  # bare display shows the diff
 
 def test_file_exhash_call_start_hashes_and_transfer_invalidation(tmp_path):
@@ -470,6 +475,7 @@ def test_file_exhash_rejects_cross_file_source_range(tmp_path):
     b.write_text("b\n")
     cmd = (f"{a}:{lnhash(1, 'a')},{b}:{lnhash(1, 'b')}", "d")
     with pytest.raises(ValueError, match="one file or cell"): file_exhash(str(a), cmd)
+    with pytest.raises(ValueError, match="one file or cell"): file_exhash(str(a), (f"{a}:{lnhash(1, 'a')},{tmp_path / 'missing.txt'}:1|AA|", "d"))
 
 def test_file_exhash_inplace_no_change_on_error(tmp_path):
     f = tmp_path / "test.txt"
@@ -553,33 +559,14 @@ def test_unexpanded_ipython_variable_is_named_in_path_errors(tmp_path):
 
 def test_report_truncation():
     long_line = "x" * 200
-    assert repr(exhash('', [('0|AA|', 'a', long_line)])).splitlines()[-1] == ('+' + lnhash(1, long_line) + long_line)[:MAXLEN] + '…'
+    assert repr(exhash('', [('0|AA|', 'a', long_line)])).splitlines()[-1] == ('+' + long_line)[:MAXLEN] + '…'
     ins = exhash("", [("0|AA|", "a", "\n".join(f"line {i}" for i in range(1, 41)))])
     ins_full = ins.format_diff().splitlines()
-    assert ins.report(trunc=True).splitlines() == ins_full[:15] + ["…27 lines elided…"]
+    assert ins.report(trunc=True).splitlines() == ins_full[:15] + [f"…{len(ins_full) - 15} lines elided…"]
     r = exhash("\n".join(f"x{i}" for i in range(40)) + "\n", [("%", "s", "x", "y", "g")])
     assert "lines elided…" in repr(r) and "lines elided" not in str(r)
     full = r.format_diff().splitlines()
-    assert r.report(trunc=True).splitlines() == full[:9] + ["…33 lines elided…"] + full[42:48] + ["…34 lines elided…"]
-    # Hunk boundary at the 1-line remainder elides the second hunk without a dangling `---`.
-    b = exhash("\n".join(f"l{i}" for i in range(1, 21)) + "\n", [(f"{lnhash(1, 'l1')},{lnhash(11, 'l11')}", "d"), ("$", "s", "l20", "L20")])
-    assert b.report(trunc=True).splitlines() == b.format_diff().splitlines()[:14] + ["…4 lines elided…"]
-
-def test_format_diff_maxlen():
-    "Capped rows of a changed pair start just before their first difference, so the edit stays visible."
-    long = 'word '*60 + 'TARGET ' + 'tail '*30
-    text = f'first\n{long}\nlast\n'
-    addr = lnhash(2, long)
-    for cmd in [(addr, 's', 'TARGET', 'CHANGED'), (addr, 'c', long.replace('TARGET', 'CHANGED'))]:
-        res = exhash(text, [cmd])
-        assert '-' + addr + long in res.format_diff().splitlines()       # uncapped by default
-        rows = {l[0]: l for l in res.format_diff(maxlen=MAXLEN).splitlines()[2:]}
-        assert rows['-'].startswith('-' + addr + '…') and 'TARGET' in rows['-']
-        assert rows['+'].startswith('+' + lnhash(2, res.lines[1]) + '…') and 'CHANGED' in rows['+']
-        assert all(len(rows[t]) == MAXLEN+1 and rows[t].endswith('…') for t in '+-')
-        assert 'TARGET' in repr(res) and 'CHANGED' in repr(res)
-    rows = exhash(text, [(addr, 's', 'word', 'WORD')]).format_diff(maxlen=MAXLEN).splitlines()
-    assert ('+' + lnhash(2, 'WORD' + long[4:]) + 'WORD word') in rows[4]  # a change near the start keeps the line's head
+    assert r.report(trunc=True).splitlines() == full[:15] + [f"…{len(full) - 15} lines elided…"]
 
 def test_exhash_substitute_unknown_group_fails():
     "Unknown/invalid $refs in a replacement fail loudly instead of silently substituting nothing."
@@ -626,7 +613,7 @@ def test_file_exhash_prints_full_lines_after_the_diff(tmp_path):
     f.write_text(f"short\n{long}\n")
     out = str(file_exhash(str(f), (lnhash(1, "short"), "s", "short", "SHORT"), (lnhash(2, long), "p")))
     diff, printed = out.split("# printed\n")
-    assert f"+{lnhash(1, 'SHORT')}SHORT" in diff.splitlines()
+    assert "+SHORT" in diff.splitlines()
     assert long not in diff
     assert printed == f"{lnhash(2, long)}{long}\n"
     assert f.read_text() == f"SHORT\n{long}\n"
@@ -712,7 +699,7 @@ def test_journal_records_each_write(tmp_path, monkeypatch):
     assert sorted(p.name for p in jdir.iterdir()) == ['fork_1.jsonl', 'main.jsonl']
     j = journal(jdir, author='fork/1')
     assert [(r['path'], r['cell'], r['added'], r['removed']) for r in j] == [(str(f), None, 2, 1), (str(nb), 'abc', 1, 1)]
-    assert [l[:2] for l in j[0]['diff'].splitlines()[2:]] == ['-1', '--', '+3', '+4']
+    assert [l[:2] for l in j[0]['diff'].splitlines()[2:]] == ['@@', '-a', '@@', '+d', '+e']
     assert j.stat() == {str(f): (2, 1), str(nb): (1, 1)} and j.stat().total == (3, 2)
     assert j.stat(count=len) == j.stat() and j.stat(count=lambda ls: sum(l in ('e', 'x=2') for l in ls)) == {str(f): (1, 0), str(nb): (1, 0)}
     assert journal(jdir).stat().total == (3, 3) and len(journal(jdir, since=float('inf'))) == 0

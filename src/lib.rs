@@ -18,7 +18,7 @@ pub use parse::{Address, Command, CommandField, Subcommand, command_from_fields,
 pub struct EditError { msg: String }
 
 impl EditError {
-    pub(crate) fn new(msg: impl Into<String>) -> Self { Self { msg: msg.into() } }
+    pub fn new(msg: impl Into<String>) -> Self { Self { msg: msg.into() } }
 
     pub fn message(&self) -> &str { &self.msg }
 }
