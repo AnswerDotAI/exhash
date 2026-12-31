@@ -1,4 +1,4 @@
-use ::exhash::{Command, CommandField, EditError, EditResult, FileEdit, FileError, command_from_fields};
+use ::exhash::{Command, CommandField, EditError, EditResult, FileError, command_from_fields};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pyo3::exceptions::{PyRuntimeError, PyUserWarning, PyValueError};
@@ -14,25 +14,25 @@ fn pretty_string(py: Python<'_>, s: String) -> PyResult<Py<PyAny>> { Ok(py.impor
 
 /// An edit and its original text. The `path` and diff headers of a file or cell result identify its target.
 #[pyclass]
-struct EditResultPy(FileEdit);
+struct EditResultPy(EditResult);
 
 #[pymethods]
 impl EditResultPy {
     /// The resolved target of a file or cell result; None for text
     #[getter]
-    fn path(&self) -> Option<&str> { (!self.0.path.is_empty()).then_some(&self.0.path) }
+    fn path(&self) -> Option<&str> { self.0.path.as_deref() }
 
     #[getter]
     fn cell(&self) -> Option<&str> { self.0.cell.as_deref() }
 
     #[getter]
-    fn lines(&self) -> &[String] { &self.0.result.lines }
+    fn lines(&self) -> &[String] { &self.0.lines }
 
     #[getter]
-    fn hashes(&self) -> Vec<String> { self.0.result.hashes() }
+    fn hashes(&self) -> Vec<String> { self.0.hashes() }
 
     #[getter]
-    fn printed(&self) -> &[usize] { &self.0.result.printed }
+    fn printed(&self) -> &[usize] { &self.0.printed }
 
     #[getter]
     fn original_text(&self) -> &str { &self.0.original_text }
@@ -49,7 +49,7 @@ impl EditResultPy {
     #[pyo3(signature = (context=1))]
     fn format_diff(&self, py: Python<'_>, context: usize) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.format_diff(context)) }
 
-    fn format_printed(&self, py: Python<'_>) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.result.format_printed()) }
+    fn format_printed(&self, py: Python<'_>) -> PyResult<Py<PyAny>> { pretty_string(py, self.0.format_printed()) }
 
     /// The diff, then the printed lines under a `# printed` header; `trunc` caps it for display.
     #[pyo3(signature = (context=1, trunc=false))]
@@ -59,12 +59,12 @@ impl EditResultPy {
 
     fn __repr__(&self) -> String {
         use std::fmt::Write;
-        let EditResult { lines, printed } = &self.0.result;
         let changed = self.changed();
-        let (body, added, removed) = if changed { self.0.report_with_counts(1, true) } else { (self.0.result.format_printed(), 0, 0) };
-        let mut note = format!("{} lines", lines.len());
-        if changed { let _ = write!(note, ", +{added} -{removed}"); }
-        if !printed.is_empty() { let _ = write!(note, ", {} printed", printed.len()); }
+        let diff = self.0.diff(1);
+        let body = self.0.format_report(&diff, true);
+        let mut note = format!("{} lines", self.0.lines.len());
+        if changed { let _ = write!(note, ", +{} -{}", diff.added, diff.removed); }
+        if !self.0.printed.is_empty() { let _ = write!(note, ", {} printed", self.0.printed.len()); }
         if !changed { note.push_str(", no changes"); }
         let name = self.path().map_or_else(|| format!("EditResult({note})"), |path| format!("FileEditResult({path}: {note})"));
         if body.is_empty() { name } else { format!("{name}\n{body}") }
@@ -79,7 +79,7 @@ impl EditResultPy {
 }
 
 #[pyfunction]
-fn line_hash(line: &str) -> String { ::exhash::format_hash(::exhash::line_hash_u16(line)) }
+fn line_hash(line: &str) -> String { ::exhash::line_hash(line) }
 
 #[pyfunction]
 fn lnhash(lineno: usize, line: &str) -> String { ::exhash::format_lnhash(lineno, line) }
@@ -131,8 +131,7 @@ fn parse_tuples(py: Python<'_>, cmds: Vec<Vec<PyField>>) -> PyResult<Vec<Command
 fn read_stdin(py: Python<'_>) -> PyResult<String> { py.import("sys")?.getattr("stdin")?.call_method0("read")?.extract() }
 
 fn edit_text(text: &str, cmds: &[Command], sw: usize) -> PyResult<EditResultPy> {
-    let result = guard("applying edits", || ::exhash::edit_text_with_sw(text, cmds, sw))?.map_err(value_error)?;
-    Ok(EditResultPy(FileEdit { path: String::new(), cell: None, original_text: text.into(), result }))
+    Ok(EditResultPy(guard("applying edits", || ::exhash::edit_text_with_sw(text, cmds, sw))?.map_err(value_error)?))
 }
 
 #[pyfunction]

@@ -13,8 +13,14 @@ pub fn line_hash_u16(line: &str) -> u16 { (crc32fast::hash(line.as_bytes()) & 0x
 
 pub fn format_hash(hash: u16) -> String { format!("{}{}", HASH_ALPHABET[((hash >> 6) & 63) as usize] as char, HASH_ALPHABET[(hash & 63) as usize] as char) }
 
+/// Compute the 2-char Base64url lnhash of a line's content.
+pub fn line_hash(line: &str) -> String { format_hash(line_hash_u16(line)) }
+
 /// Format a line address as `lineno|hash|`.
-pub fn format_lnhash(lineno: usize, line: &str) -> String { format!("{}|{}|", lineno, format_hash(line_hash_u16(line))) }
+pub fn format_lnhash(lineno: usize, line: &str) -> String { format!("{lineno}|{}|", line_hash(line)) }
+
+/// Format one line as `lineno|hash|content`, with `lineno` right-aligned to `width`.
+pub fn format_view_line(lineno: usize, line: &str, width: usize) -> String { format!("{lineno:>width$}|{}|{line}", line_hash(line)) }
 
 /// Format lines as `lineno|hash|content`, with line numbers space-padded to align the shown range.
 /// `start` and `end` are 1-based inclusive. Pass `None` for defaults (1 and len). `end` past EOF is clamped to the last line.
@@ -28,8 +34,7 @@ pub fn lnhashview(lines: &[&str], start: Option<usize>, end: Option<usize>) -> R
     if s > lines.len() { return Err(EditError::new(format!("start_line {} is beyond EOF (file has {} line(s))", s, lines.len()))); }
     let e = requested_e.min(lines.len());
     let width = e.to_string().len();
-    Ok(lines.iter().enumerate().skip(s - 1).take(e - s + 1).map(|(i, l)| format!("{:>width$}|{}|{}", i + 1, format_hash(line_hash_u16(l)), l, width = width))
-        .collect())
+    Ok(lines[s - 1..e].iter().enumerate().map(|(i, l)| format_view_line(s + i, l, width)).collect())
 }
 
 /// Parse a `lineno|hash|` address.

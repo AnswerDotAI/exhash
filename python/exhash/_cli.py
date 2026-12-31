@@ -5,7 +5,8 @@ from fastcore.script import call_parse
 from fastcore.meta import delegates
 from .outline import open_doc, _parse_md
 
-from .exhash import edit_argv as _edit_argv, lnhashview as _lnhashview
+from . import lnhashview_cell, lnhashview_cells, lnhashview_file
+from .exhash import edit_argv as _edit_argv
 
 def _die(msg, code=1):
     print(msg, file=sys.stderr)
@@ -57,13 +58,11 @@ that reads a text block consumes stdin through EOF. Every input line is literal.
     _edit(commands, file, cell_id, **kwargs)
 
 @call_parse(pos=['start','end'])
-def lnhashview_main(file:Path, start:int=None, end:int=None):
+def lnhashview_main(file:str, start:int=None, end:int=None):
     "Print lineno|hash|content for the file, one line or an inclusive range."
-    try: text = file.expanduser().read_text(encoding='utf-8')
-    except UnicodeDecodeError: _die("error: non-UTF8 file rejected")
-    if '\0' in text: _die("error: binary file rejected (NUL byte found)")
-    if end is None: end = start
-    for line in _lnhashview(text, start, end): print(line)
+    try: lines = lnhashview_file(file, start, start if end is None else end)
+    except (ValueError, OSError) as e: _die(f"error: {e}")
+    for line in lines: print(line)
 
 
 @call_parse(pos=['start', 'end'])
@@ -74,7 +73,6 @@ def lnhashview_cell_main(
     end:int=None, # Last source line to show
 ):
     "Show hash-addressed source lines from one or more notebook cells."
-    from . import lnhashview_cell, lnhashview_cells
     if end is None: end = start
     cell_ids = [o.strip() for o in cell_id.split(',')]
     if "" in cell_ids: _die("error: cell IDs must be a comma-separated list without empty entries", 2)

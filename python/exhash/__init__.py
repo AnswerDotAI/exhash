@@ -149,9 +149,8 @@ def file_exhash(
     if isinstance(path, tuple): cmds, default_path = (path, *cmds), ''
     else: default_path = '' if path is None else str(path)
     native = _edit_files(default_path, _tuples(cmds), sw=sw, inplace=inplace)
-    files = {r.path: r for r in native}
-    result = FileSetEditResult(files, _norm_path(default_path) if default_path else '')
-    return PrettyString(result._trunc_report() or 'none: No changes.') if inplace else result
+    if inplace: return PrettyString(_render_edits(native, trunc=True) or 'none: No changes.')
+    return FileSetEditResult({r.path:r for r in native}, _norm_path(default_path) if default_path else '')
 
 
 @fail_clean(*_STDEXCS)
@@ -188,12 +187,10 @@ class FileSetEditResult:
         "Concatenated unified diffs for every changed target."
         return PrettyString(''.join(str(self.files[p].format_diff(context)) for p in self.changed))
 
-    def _trunc_report(self): return PrettyString(self._render(1, trunc=True))
-
     def __str__(self): return self._render()
 
     def __repr__(self):
-        diff = self._trunc_report()
+        diff = self._render(trunc=True)
         counts = f'{len(self.changed)} changed' + (f', {len(self.printed)} printed' if self.printed else '')
         return f'FileSetEditResult({len(self.files)} files, {counts})' + (f'\n{diff}' if diff else '')
 

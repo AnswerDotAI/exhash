@@ -23,8 +23,8 @@ fn file_transfer_preview_and_failure() {
     let addr = format_lnhash(1, "alpha");
     let cmds = vec![fields(&[&addr, "m", &format!("{dst}:0|AA|")])];
     let preview = edit_files(&src, &cmds, 4, false).unwrap();
-    assert_eq!(preview[0].result.lines, ["beta"]);
-    assert_eq!(preview[1].result.lines, ["alpha"]);
+    assert_eq!(preview[0].lines, ["beta"]);
+    assert_eq!(preview[1].lines, ["alpha"]);
     assert!(!Path::new(&dst).exists());
     let mut bad = cmds.clone();
     bad.push(fields(&["1|6t|", "d"]));
@@ -50,4 +50,17 @@ fn notebook_preserves_metadata_and_source() {
     assert_eq!(after["cells"][0]["outputs"], before["cells"][0]["outputs"]);
     assert_eq!(after["cells"][0]["source"], serde_json::json!(["x=9\n", "y=2"]));
     assert!(matches!(view_cell(&path, "missing", None, None), Err(FileError::Cell(_))));
+}
+
+#[test]
+fn new_file_identity_dedups_symlink_and_parent_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, first) = (dir.path().join("real"), dir.path().join("link"));
+    fs::create_dir(&real).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &first).unwrap();
+    let first = if cfg!(unix) { &first } else { &real };
+    let cmds = [fields(&[&format!("{}/sub/../new.txt:0|AA|", first.display()), "a", "one"]), fields(&[&format!("{}/new.txt:$", real.display()), "a", "two"])];
+    let res = edit_files("", &cmds, 4, false).unwrap();
+    assert_eq!(res.into_iter().map(|r| r.lines).collect::<Vec<_>>(), [vec!["one", "two"]]);
 }

@@ -4,13 +4,23 @@ use std::ops::Range;
 
 use similar::{DiffTag, TextDiff};
 
-use crate::lnhash::{format_hash, format_lnhash, line_hash_u16};
+use crate::lnhash::{format_hash, format_lnhash, format_view_line, line_hash_u16};
 use crate::parse::{Address, Command, Subcommand, Subst};
 use crate::{EditError, LnHash};
 
-/// Result of applying an edit script.
+/// Unified diff text and changed-line counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Diff { pub text: String, pub added: usize, pub removed: usize }
+
+/// Result of applying an edit script to text, a file, or a notebook cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditResult {
+    /// Resolved target key (`path` or `path:cell_id`), or `None` for in-memory text.
+    pub path: Option<String>,
+    /// Resolved notebook cell id, if targeting a cell.
+    pub cell: Option<String>,
+    /// Input text before edits.
+    pub original_text: String,
     /// Full edited content, split into lines (without trailing `\n`).
     pub lines: Vec<String>,
     /// New-file 1-based line numbers explicitly addressed by `p`.
@@ -22,42 +32,65 @@ pub const MAXLEN: usize = 180;
 /// Most diff lines shown when a report is truncated for display.
 const MAX_DIFF_LINES: usize = 15;
 
+fn output_text(lines: &[String], trailing_newline: bool) -> String {
+    let mut text = lines.join("\n");
+    if lines.last().is_some_and(|last| trailing_newline || last.is_empty()) { text.push('\n'); }
+    text
+}
+
+fn text_changed(original: &str, lines: &[String]) -> bool { original.lines().ne(lines.iter().map(String::as_str)) }
+
+/// Return unchanged input verbatim. Edited text uses LF and keeps the original final newline unless all lines were deleted.
+pub fn edited_text(original: &str, lines: &[String]) -> String {
+    if text_changed(original, lines) { output_text(lines, original.ends_with('\n')) } else { original.to_owned() }
+}
+
 impl EditResult {
+    /// Whether any line changed from `original_text`.
+    pub fn changed(&self) -> bool { text_changed(&self.original_text, &self.lines) }
+
+    /// Edited text with LF line endings; keeps the original final newline, or adds one for a newly written file.
+    pub fn text(&self) -> String {
+        if self.original_text.is_empty() && self.path.is_some() && self.cell.is_none() { return output_text(&self.lines, true); }
+        edited_text(&self.original_text, &self.lines)
+    }
+
+    /// Original text split into lines.
+    pub fn original_lines(&self) -> Vec<&str> { self.original_text.lines().collect() }
+
     /// The lnhash of each line in the edited content (e.g. `"42|Py|"`).
     pub fn hashes(&self) -> Vec<String> { self.lines.iter().enumerate().map(|(i, line)| format_lnhash(i + 1, line)).collect() }
 
-    /// Standard unified diff of changes (empty string when unchanged). Headers name `path`, or `original`/`modified` when empty.
-    pub fn format_diff(&self, original_lines: &[&str], path: &str, context: usize) -> String { self.diff_counts(original_lines, path, context).0 }
-
-    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare. `trunc` caps diff rows at `MAXLEN` characters and the diff at 15 lines, for display.
-    pub fn report(&self, original_lines: &[&str], path: &str, context: usize, trunc: bool) -> String {
-        self.report_counts(original_lines, path, context, trunc).0
-    }
-
-    pub(crate) fn report_counts(&self, original_lines: &[&str], path: &str, context: usize, trunc: bool) -> (String, usize, usize) {
-        let (diff, added, removed) = self.diff_counts(original_lines, path, context);
-        let diff = if trunc && !diff.is_empty() { cap_diff(&diff) } else { diff };
-        let printed = self.format_printed();
-        (if diff.is_empty() || printed.is_empty() { diff + &printed } else { format!("{diff}# printed\n{printed}") }, added, removed)
-    }
-
-    pub(crate) fn diff_counts(&self, original_lines: &[&str], path: &str, context: usize) -> (String, usize, usize) {
+    /// Unified diff and `(added, removed)` line counts, short-circuiting when unchanged.
+    pub fn diff(&self, context: usize) -> Diff {
+        if !self.changed() { return Diff::default(); }
+        let original = self.original_lines();
         let lines: Vec<_> = self.lines.iter().map(String::as_str).collect();
-        let diff = TextDiff::from_slices(original_lines, &lines);
-        let (from, to) = if path.is_empty() { ("original", "modified") } else { (path, path) };
+        let diff = TextDiff::from_slices(&original, &lines);
+        let (from, to) = match self.path.as_deref() { Some(p) if !p.is_empty() => (p, p), _ => ("original", "modified") };
         let text = diff.unified_diff().context_radius(context).header(from, to).to_string();
         let (added, removed) =
             diff.ops().iter().filter(|op| op.tag() != DiffTag::Equal).fold((0, 0), |(a, r), op| (a + op.new_range().len(), r + op.old_range().len()));
-        (text, added, removed)
+        Diff { text, added, removed }
     }
+
+    /// Standard unified diff of changes (empty string when unchanged). Headers name `path`, or `original`/`modified` when unset.
+    pub fn format_diff(&self, context: usize) -> String { self.diff(context).text }
+
+    /// Render a precomputed `diff`, then printed lines under `# printed`. Either one alone shows bare. `trunc` caps diff rows at `MAXLEN` characters and the diff at 15 lines.
+    pub fn format_report(&self, diff: &Diff, trunc: bool) -> String {
+        let diff = if trunc && !diff.text.is_empty() { cap_diff(&diff.text) } else { diff.text.clone() };
+        let printed = self.format_printed();
+        if diff.is_empty() || printed.is_empty() { diff + &printed } else { format!("{diff}# printed\n{printed}") }
+    }
+
+    /// The diff, then the printed lines under a `# printed` header. Either one alone shows bare. `trunc` caps diff rows at `MAXLEN` characters and the diff at 15 lines, for display.
+    pub fn report(&self, context: usize, trunc: bool) -> String { self.format_report(&self.diff(context), trunc) }
 
     /// Render the lines addressed by `p` as a bare `lnhashview`, with no tags or headers. Line numbers are space-padded to the width of the largest one. Rows are never capped.
     pub fn format_printed(&self) -> String {
-        let width = self.printed.last().map_or(0, |n| n.to_string().len());
-        self.printed.iter().map(|&n| {
-            let text = self.lines[n - 1].as_str();
-            format!("{n:>width$}|{}|{text}\n", format_hash(line_hash_u16(text)))
-        }).collect()
+        let width = self.printed.iter().copied().max().map_or(0, |n| n.to_string().len());
+        self.printed.iter().map(|&n| format!("{}\n", format_view_line(n, &self.lines[n - 1], width))).collect()
     }
 }
 
@@ -248,10 +281,7 @@ impl Engine {
         let old = &self.lines[range.clone()];
         let joined = old.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
         let starts: Vec<_> = std::iter::once(0).chain(joined.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        let locate = |pos| {
-            let i = starts.partition_point(|&start| start <= pos) - 1;
-            (range.start + i, pos - starts[i])
-        };
+        let locate = |pos| { let i = starts.partition_point(|&start| start <= pos) - 1; (range.start + i, pos - starts[i]) };
         let limit = if s.limit == 0 { usize::MAX } else { s.limit };
         let matches = s.re.captures_iter(joined.as_str()).take(limit).collect::<Result<Vec<_>, _>>().map_err(match_error)?;
         // Work backwards so each match still addresses the original lines and columns.
@@ -272,10 +302,10 @@ impl Engine {
         Ok(!matches.is_empty())
     }
 
-    pub(crate) fn into_result(self) -> EditResult {
+    pub(crate) fn into_result(self, path: Option<String>, cell: Option<String>, original_text: String) -> EditResult {
         let printed = self.lines.iter().enumerate().filter_map(|(i, line)| line.printed.then_some(i + 1)).collect();
         let lines = self.lines.into_iter().map(|l| l.text).collect();
-        EditResult { lines, printed }
+        EditResult { path, cell, original_text, lines, printed }
     }
 }
 
@@ -287,7 +317,7 @@ pub fn edit_text(input: &str, commands: &[Command]) -> Result<EditResult, EditEr
 pub fn edit_text_with_sw(input: &str, commands: &[Command], sw: usize) -> Result<EditResult, EditError> {
     let mut eng = Engine::new(input, sw);
     for c in commands { eng.apply_command(c)?; }
-    Ok(eng.into_result())
+    Ok(eng.into_result(None, None, input.into()))
 }
 
 fn match_error(err: fancy_regex::Error) -> EditError { EditError::new(format!("regex match failed: {err}")) }
