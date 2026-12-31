@@ -8,9 +8,9 @@ mod lnhash;
 mod outline;
 mod parse;
 
-pub use engine::{EditResult, MAXLEN, edit_text, edit_text_with_sw};
+pub use engine::{Diff, EditResult, MAXLEN, edit_text, edit_text_with_sw, edited_text};
 pub use files::*;
-pub use lnhash::{LnHash, format_hash, format_lnhash, line_hash_u16, lnhashview, parse_lnhash};
+pub use lnhash::{LnHash, format_hash, format_lnhash, format_view_line, line_hash, line_hash_u16, lnhashview, parse_lnhash};
 pub use outline::{HeadingRow, LinkRow, scan_code, scan_md, scan_md_cells};
 pub use parse::{Address, Command, CommandField, Subcommand, command_from_fields, parse_commands_from_args};
 

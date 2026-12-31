@@ -67,15 +67,28 @@ pub struct Subst { pub re: Regex, pub replacement: String, pub limit: usize, pub
 pub enum CommandField { Str(String), Seq(Vec<CommandField>) }
 
 pub fn command_from_fields(fields: &[CommandField]) -> Result<Command, EditError> {
-    let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields else {
-        return Err(EditError::new("command must start with (address, op) strings"));
-    };
-    let (addr1, addr2, tail) = parse_addresses(addr)?;
-    at_end(tail)?;
-    build_command(addr1, addr2, subcommand_from_fields(op, rest)?)
+    Ok(parse_fields(fields, |s| parse_address(s).map(|(a, r)| (None::<()>, a, r)))?.1)
 }
 
-pub(crate) fn subcommand_from_fields(op: &str, fields: &[CommandField]) -> Result<Subcommand, EditError> {
+/// Parse structured command fields using `parse_addr` for addresses and `m`/`t` destinations, returning their optional targets and the validated command.
+pub(crate) fn parse_fields<T, E: From<EditError>>(
+    fields: &[CommandField], parse_addr: impl Fn(&str) -> Result<(Option<T>, Address, &str), E>) -> Result<([Option<T>; 3], Command), E> {
+    let [CommandField::Str(addr), CommandField::Str(op), rest @ ..] = fields else {
+        return Err(EditError::new("command must start with (address, op) strings").into());
+    };
+    let (t1, addr1, tail) = parse_addr(addr)?;
+    let (t2, addr2, tail) = if let Some(tail) = tail.strip_prefix(',') { let (t2, addr2, tail) = parse_addr(tail)?; (t2, Some(addr2), tail) }
+    else { (None, None, tail) };
+    at_end(tail)?;
+    let (td, cmd) = if let ("m" | "t", [CommandField::Str(dest)]) = (op.as_str(), rest) {
+        let (td, dest, tail) = parse_addr(dest)?;
+        at_end(tail)?;
+        (td, transfer(op, dest)?)
+    } else { (None, subcommand_from_fields(op, rest)?) };
+    Ok(([t1, t2, td], build_command(addr1, addr2, cmd)?))
+}
+
+fn subcommand_from_fields(op: &str, fields: &[CommandField]) -> Result<Subcommand, EditError> {
     if let "g" | "g!" | "v" = op {
         let [CommandField::Str(pattern), CommandField::Seq(inner)] = fields else {
             return Err(EditError::new(format!("{op} takes (pattern, (subcommand, ...))")));
@@ -133,7 +146,7 @@ fn global(op: &str, pattern: &str, cmd: Subcommand) -> Result<Subcommand, EditEr
 }
 
 /// `m` or `t` to the line after `dest`.
-pub(crate) fn transfer(op: &str, dest: Address) -> Result<Subcommand, EditError> {
+fn transfer(op: &str, dest: Address) -> Result<Subcommand, EditError> {
     match dest {
         Address::WholeFile => Err(EditError::new(format!("destination % is not allowed for {op}"))),
         Address::Line(n) => Err(EditError::new(format!("destination {n} for {op} needs a hash (lineno|hash|)"))),
@@ -147,7 +160,8 @@ pub(crate) fn transfer(op: &str, dest: Address) -> Result<Subcommand, EditError>
 pub fn parse_commands_from_args(args: &[String], read_stdin: impl FnOnce() -> Result<String, EditError>) -> Result<Vec<Command>, EditError> {
     let mut read_stdin = Some(read_stdin);
     args.iter().map(|line| {
-        let (addr1, addr2, rest) = parse_addresses(line)?;
+        let (addr1, rest) = parse_address(line)?;
+        let (addr2, rest) = match rest.strip_prefix(',') { Some(r) => { let (a, r) = parse_address(r)?; (Some(a), r) } None => (None, rest) };
         build_command(addr1, addr2, parse_subcommand(rest, &mut read_stdin)?)
     }).collect()
 }
@@ -155,20 +169,12 @@ pub fn parse_commands_from_args(args: &[String], read_stdin: impl FnOnce() -> Re
 /// Split an `a`/`i`/`c` payload into lines at each newline.
 fn split_text_payload(text: &str) -> Vec<String> { text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect() }
 
-/// Parse `addr[,addr]` from the start of `input`, returning the remainder.
-fn parse_addresses(input: &str) -> Result<(Address, Option<Address>, &str), EditError> {
-    let (addr1, rest) = parse_address(input)?;
-    let Some(rest) = rest.strip_prefix(',') else { return Ok((addr1, None, rest)) };
-    let (addr2, rest) = parse_address(rest)?;
-    Ok((addr1, Some(addr2), rest))
-}
-
-pub(crate) fn at_end(rest: &str) -> Result<(), EditError> {
+fn at_end(rest: &str) -> Result<(), EditError> {
     if rest.trim().is_empty() { Ok(()) } else { Err(EditError::new(format!("unexpected trailing characters in address: {rest:?}"))) }
 }
 
 /// Check that the addresses suit each other and `cmd`.
-pub(crate) fn build_command(addr1: Address, addr2: Option<Address>, cmd: Subcommand) -> Result<Command, EditError> {
+fn build_command(addr1: Address, addr2: Option<Address>, cmd: Subcommand) -> Result<Command, EditError> {
     for addr in [Some(addr1), addr2].into_iter().flatten() {
         if let Address::Line(n) = addr && !cmd.only_prints() {
             return Err(EditError::new(format!("line {n} has no hash: only p accepts a bare line number (use lineno|hash| from a fresh view)")));

@@ -163,8 +163,9 @@ def test_multiline_stdin_is_literal(tmp_path):
 def test_rejects_binary_file(tmp_path):
     f = tmp_path / "f.bin"
     f.write_bytes(b"a\0b\n")
-    out = run([str(f)])
-    assert out.returncode != 0
+    assert run([str(f)]).returncode != 0
+    lv = runlv([str(f)])
+    assert lv.returncode != 0 and "binary file rejected" in lv.stderr
 
 def test_stdin_mode_edits_and_prints_full_file():
     out = run(["--stdin", "-", f"{lnhash(1, 'foo')}s/foo/baz/"], input="foo\nbar\n")
