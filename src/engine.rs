@@ -128,8 +128,7 @@ impl Engine {
     pub(crate) fn apply_command(&mut self, cmd: &Command) -> Result<(), EditError> {
         let range = self.range(cmd)?;
         if let Some(dest) = cmd.cmd.destination() { self.verify(dest, true)?; }
-        let strict = !range.is_empty();
-        self.apply(range, cmd.is_single(), &cmd.cmd, strict)
+        self.apply(range, cmd.is_single(), &cmd.cmd, true)
     }
 
     /// Move or copy lines to `target`, another buffer.
@@ -192,6 +191,7 @@ impl Engine {
             Subcommand::Change(text) if text.len() == range.len() => { for (line, text) in self.lines[range].iter_mut().zip(text) { line.set(text.clone()); } }
             Subcommand::Change(text) => { self.splice(range, text.iter().map(|t| Line::new(t))); }
             Subcommand::Substitute(s) => {
+                if range.is_empty() { return Ok(()); }
                 let (start, end) = (range.start + 1, range.end);
                 if !self.substitute(range, s)? && strict {
                     return Err(EditError::new(format!("s: no match for pattern `{}` in {start},{end}", s.re.as_str())));
@@ -216,9 +216,8 @@ impl Engine {
                 if range.end > self.lines.len() { return Err(EditError::new("cannot join: no next line")); }
                 let [first, rest @ ..] = &self.lines[range.clone()] else { return Ok(()) };
                 if rest.is_empty() { return Ok(()); }
-                let mut line = first.clone();
-                line.set(rest.iter().fold(first.text.clone(), |text, next| join_strings(&text, &next.text)));
-                self.splice(range, [line]);
+                let text = rest.iter().fold(first.text.clone(), |text, next| join_strings(&text, &next.text));
+                self.splice(range, [Line { text, printed: first.printed, ..Default::default() }]);
             }
             Subcommand::Move { dest } => {
                 let dest = self.lineno(*dest);
@@ -255,27 +254,22 @@ impl Engine {
 
     /// Substitute each line on its own, or the lines joined by newlines if the pattern can match one. Return whether anything matched.
     fn substitute(&mut self, range: Range<usize>, s: &Subst) -> Result<bool, EditError> {
-        if range.is_empty() { return Ok(false); }
         if range.len() <= 1 || !s.multiline {
-            let (mut matched, mut out) = (false, None::<Vec<Line>>);
+            let (mut matched, mut split) = (false, None::<(usize, Vec<Line>)>);
             for i in range.clone() {
                 if let Cow::Owned(text) = s.re.try_replacen(&self.lines[i].text, s.limit, s.replacement.as_str()).map_err(match_error)? {
                     matched = true;
                     if let Some((first, rest)) = text.split_once('\n') {
-                        let buf = out.get_or_insert_with(|| {
-                            self.stable = self.stable.min(i);
-                            self.lines[range.start..i].to_vec()
-                        });
-                        self.lines[i].set(first.into());
-                        buf.push(self.lines[i].clone());
+                        let (_, buf) = split.get_or_insert_with(|| (i, Vec::new()));
+                        buf.push(Line { text: first.into(), printed: self.lines[i].printed, ..Default::default() });
                         buf.extend(rest.split('\n').map(Line::new));
                         continue;
                     }
                     self.lines[i].set(text);
                 }
-                if let Some(buf) = &mut out { buf.push(self.lines[i].clone()); }
+                if let Some((_, buf)) = &mut split { buf.push(self.lines[i].clone()); }
             }
-            if let Some(buf) = out { self.lines.splice(range, buf); }
+            if let Some((from, buf)) = split { self.splice(from..range.end, buf); }
             return Ok(matched);
         }
         let old = &self.lines[range.clone()];

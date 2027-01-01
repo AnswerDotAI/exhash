@@ -211,9 +211,7 @@ mod exhash {
 fn warn_on_ex_style_dot_terminators(py: Python<'_>, commands: &[Vec<CommandField>]) -> PyResult<()> {
     for (i, fields) in commands.iter().enumerate() {
         let Some(text) = field_text_block(fields.get(1..).unwrap_or_default()) else { continue; };
-        let mut lines: Vec<&str> = text.split('\n').collect();
-        while matches!(lines.last(), Some(&"")) { lines.pop(); }
-        if lines.len() >= 2 && matches!(lines.last(), Some(&".")) {
+        if text.trim_end_matches('\n').rsplit_once('\n').is_some_and(|(_, last)| last == ".") {
             let msg = format!(
                 "cmds[{i}] ends with a '.' line. In exhash(text, cmds), a/i/c text blocks do not use ex-style '.' terminators; that final '.' line will be inserted literally."
             );
@@ -228,6 +226,6 @@ fn warn_on_ex_style_dot_terminators(py: Python<'_>, commands: &[Vec<CommandField
 fn field_text_block(fields: &[CommandField]) -> Option<&str> {
     match fields {
         [CommandField::Str(op), CommandField::Str(text)] if matches!(op.as_str(), "a" | "i" | "c") => Some(text),
-        [_, _, CommandField::Seq(sub)] => field_text_block(sub), _ => None
+        [CommandField::Str(op), _, CommandField::Seq(sub)] if matches!(op.as_str(), "g" | "g!" | "v") => field_text_block(sub), _ => None
     }
 }
